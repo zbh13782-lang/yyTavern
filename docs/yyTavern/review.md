@@ -2,7 +2,7 @@
 
 本文记录 2026-12-31 的审查流程和已返回结果。审查在本机完成。不推送，不开 PR。自测、作者修复和独立审查分开记录。没有返回结果的项写「待结果」。后台口头进度不写入本表。
 
-主树 `yy/macos` 当前为 `4d0aa80`。`yy/bridge` 尖端为 `99f73dc`，不在主树。`yy/library` 尖端为 `34cc118`，已在主树。`yy/plugins` 尖端为 `671e0ca`，不在主树。`4c89461`、`62bdd55`、`0654889` 已在主树。
+主树 `yy/macos` 当前为 `72ebf771`。`yy/bridge` 尖端 `4e500ce` 已随 `8d67147` 在主树。`yy/library` 尖端 `34cc118` 已在主树，资源五项的关闭合入是 `e0e156c`。`yy/plugins` 尖端 `3b4d66e` 已随 `dc738219` 在主树。`yy/client` 尖端 `6c81104`、`yy/live` 尖端 `d1d4a2b`、`yy/host` 尖端 `b5336f46` 不在主树。
 
 ## 流程
 
@@ -21,13 +21,15 @@
 | 编号 | 基线 | 目标 | 记录 | 分类 | 状态 |
 | --- | --- | --- | --- | --- | --- |
 | #7 手工评审 | `746dd5c` | `yy/bridge` `78fb527` | 审查者为 #7，作者为 #5。只读对照 `git show 78fb527` 与当时 `yy/macos` 的 `GenerateInternal`。网页发送仍由 `generateFromChatInput` 读 `#send_textarea` 后调用 `Generate`，没有生产代码调用 `createProvidedNormalSend`。命令阶段在 `GENERATION_STARTED` 之后读取，斜杠命令仍以 `clearChatInput: true` 进入 `executeSlashCommandsOnChatInput`。用户消息阶段在 `GENERATION_AFTER_COMMANDS` 和 `pingServer` 之后再次读取并清空。`tests/normal-send-input.test.mjs` 只导入 `normal-send-input.js`。三条意见：`readNormalSendInput` 在 symbol 缺失时返回空，结构化克隆会退回网页草稿，当时 `docs/yyTavern/generation.md` 写成拒绝；已捕获文本不拒绝 `continue`，非空文本仍进入 `sendMessageAsUser`；`src/script.js` 群聊分支里的第二次拒绝在入口检查之后不可达。 | 后续跟踪 | 已记录。独立审查见 #12 |
-| #5 修复 | `78fb527` | `99f73dc` | 提交说明：已捕获文本只接受 `normal`；删除群聊分支中不可达的重复拒绝；文档改为写明克隆 options 会退回草稿。网页空输入 `continue` 保持原路径。该提交包含在 #12 的实际范围里。 | 未分类 | #12 已返回，见下 |
-| #12 | `746dd5c` | `99f73dc` | 实际审查范围为 `746dd5c..99f73dc`。已捕获输入会拿走网页附件。部分斜杠命令回调会清网页草稿。 | 阻塞启用 | #5 修复中。目标不在主树 |
-| #3 | `4c89461` | `62bdd55` | `docs/yyTavern/verification.md` 记录实机 stderr：`reader.go:49` 与 `reader.go:50` 在 Effect 中写 signal。`62bdd55` 把查询变化时的清除移到 Watch 的 apply，并增加 `native/reader_test.go`。该文档中的临时二进制 stderr 属于作者侧记录。 | 未分类 | 含在 #13 范围 |
-| #13 | `4c89461` | `62bdd55` | 聚焦改动未发现新阻塞。`TestSnapshot`、`TestReader`、`TestReaderSearchScroll` 通过。初次目录失败没有重试。 | 后续跟踪 | 目录失败无重试，#3 正在修 |
+| #5 修复 | `78fb527` | `99f73dc` | 提交说明：已捕获文本只接受 `normal`；删除群聊分支中不可达的重复拒绝；文档改为写明克隆 options 会退回草稿。网页空输入 `continue` 保持原路径。该提交包含在 #12 的首轮范围里。 | 未分类 | 见 #12 复审 |
+| #12 | `746dd5c` | `4e500ce` | 首轮 `746dd5c..99f73dc`：已捕获输入会拿走网页附件；部分斜杠命令回调会清网页草稿。内置 `code-review` 复审 `4e500ce` 无新发现：待发附件和网页草稿已保护，原生斜杠暂拒绝。合入 `8d67147`。页面投影里脚本与隐藏正文会带入。`31006a7` 把无法确认的整行改为占位。复核后合入 `967526f`。`d1d4a2b` 的扩展抽屉内部动作审查完成，仍待接线。 | 后续跟踪 | 发送侧与投影占位已在主树。抽屉待接线，`d1d4a2b` 不在主树 |
+| #3 | `4c89461` | `62bdd55` | `docs/yyTavern/verification.md` 记录实机 stderr：`reader.go:49` 与 `reader.go:50` 在 Effect 中写 signal。`62bdd55` 把查询变化时的清除移到 Watch 的 apply，并增加 `native/reader_test.go`。该文档中的临时二进制 stderr 属于作者侧记录。 | 未分类 | 目录重试见 #13 |
+| #13 | `4c89461` | `b951b09` | 聚焦改动未发现新阻塞。`TestSnapshot`、`TestReader`、`TestReaderSearchScroll` 通过。复审 `b951b09`，目录失败后的重试通过。另审 `d8c1762`：旧取消会作用到新会话。 | 后续跟踪 | 重试复审通过，`b951b09` 已在主树。取消串会话由 #19 修复中，`d8c1762` 不在主树 |
 | #8 内存限制 | `620375d` | `8635458` | zTXt 与压缩 iTXt 的解压结果超过 32 MiB 时停止读取；缩略图先看文件大小和 IHDR，超过 32 MiB 或单边 4096 像素时保留角色元数据并显示原因。该提交包含在 #14 的实际范围里。 | 未分类 | 见 #14 |
-| #14 | `746dd5c` | `8635458` | 实际审查范围为 `746dd5c..8635458`。五项：预设漏三字段；首个 ccv3；ASCII 大小写；Vertex 模型回退；世界书重复 UID 丢行。#8 的修复为 `1c413f7`、`34cc118`。#14 只读复核这两笔增量，native 全测通过。 | 已复核 | 准合入 `34cc118`（含 `1c413f7`）。该哈希已在主树 |
+| #14 | `746dd5c` | `e0e156c` | 首轮范围为 `746dd5c..8635458`。五项：预设漏三字段；首个 ccv3；ASCII 大小写；Vertex 模型回退；世界书重复 UID 丢行。#8 的修复为 `1c413f7`、`34cc118`，只读复核增量且 native 全测通过。五项关闭合入 `e0e156c`。对 `2015e0e` 搜索的独立复核没有发现，skill 只返回 none。 | 已复核 | `e0e156c` 与 `2015e0e` 已在主树 |
 | #15 导航与插件页 | `746dd5c` | `0654889` | 导航无回归。插件有三项：global 目录漏扫；hooks 类型；打开门闩与错误。 | 未分类 | 导航无回归。插件三项 #6 待修。`0654889` 已在主树 |
-| #15 脚本增量 | `ec3908b` | `671e0ca` | 配置截断时文档与实现不一致。Codex 决定：整份 JSON 语法损坏视为不可用；合法对象中个别键类型错误按字段隔离。 | 未分类 | 待补文档回归。目标不在主树 |
+| #15 脚本增量 | `671e0ca` | `3b4d66e` | 早先 `ec3908b..671e0ca` 记下配置截断时文档与实现不一致。内置 skill 复审 `671e0ca..3b4d66e` 无运行时缺陷。插件完整配置截断记为未知。合法字段错误按字段隔离。合入 `dc738219`。集成文案测试 `5a646e0`、`5d4402e` 已同步。 | 已复核 | 上述哈希已在主树 |
+| #21 | 真进程验收 | `6c81104` | 验收时管道遇到 EOF 后进程未退出。`6c81104` 在断开后清空状态并有序退出事件循环，作者已实测。 | 未分类 | 不在主树。Rust 父端见 #22 |
+| #22 | `yy/host` | `b5336f46` | Rust 父端。当前尖端说明为接入只读子进程管道。 | 未分类 | 待审查。不在主树 |
 
 环境失败目前无独立审查条目。`verification.md` 里未签名 `.app` 的 `sandbox_extension_issue_file_to_process failed` 留在该文档，不计入上表的功能状态。
