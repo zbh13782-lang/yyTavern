@@ -2,7 +2,7 @@
 
 本文核对 TT 2.5.0 当前消息展示与 MyGo `v1.0.0-beta.19` 的列表、Markdown 能力，并记录 `native/surface.go` 的消息行。原生界面只渲染已经读出的展示正文，不重做 `messageFormatting`，不发外部请求，不执行脚本，不打开链接。
 
-长会话挂载口径见 `performance.md`，无窗滚动记录见 `verification.md`，传输边界见 `transport.md`。本文不实现管道，也不改 `native/reader.go`。
+长会话挂载口径见 `performance.md`，无窗滚动记录见 `verification.md`，传输边界见 `transport.md`。`reader` 已经调用消息行。分片扫描的取舍见第 5 节，这次不改 `native/reader.go`。
 
 ## 1. TT 当前展示
 
@@ -65,12 +65,13 @@
 
 样式只用 `library.go` 已有的 `rail`、`accent`、`tint`、`muted`、`fill`。名字为 `accent`、加粗、单行。
 
-分片阈值 `surfacePartRunes` 为 8000 个码位：
+分片阈值 `surfacePartBytes` 为 8000 字节：
 
 - 字节长度不超过阈值时不切。
-- 围栏外在换行处切开。围栏行是去掉至多三个前导空格后以 ` ``` ` 或 `~~~` 开头的行。
+- 围栏外，累计字节达到阈值后在下一个换行处切开。围栏行是去掉至多三个前导空格后以 ` ``` ` 或 `~~~` 开头的行。
 - 围栏内的换行不切，直到围栏结束，或该片达到 4 倍阈值。
-- 没有换行的长行在 2 倍阈值处按码位切开，不切断 UTF-8。
+- 2 倍阈值之内没有换行时，在 2 倍阈值处切开，切点退回到码位边界。
+- 一个码位至少占一个字节，因此一片的码位数不会大于它的字节数。多字节正文的片段短于按码位计数时的片段。
 - 各片按顺序拼接等于原文字符串。
 
 `markdown.Options` 与当前 `reader` 的字号、行高、块间距、`PreserveLineBreaks`、`AtOnce` 相同，并设置 `OnLink`。不设置 `LoadImage`、`HTML`、`Code`、`Math`。草稿预览继续用 `reader` 自己的 `Options`：那是输入框预览，不是消息正文。两份 `Options` 不合并。
@@ -79,30 +80,46 @@
 
 空会话仍由 `reader` 显示「会话中还没有消息」并返回，不调用 `Show`。
 
-## 4. 交给 reader 的替换
+## 4. reader 的调用
 
-当前 `reader`（`native/reader.go`）在列表行内按 `m.Role == "user"` 分成 `ui.Text` 与 `markdown.View` 两条正文路径（约 85–108 行）。搜索滚动是 `list.ScrollTo(matches[pos], s.Start)`（约 70 行），「最新」是 `list.ScrollToEnd()`（约 82 行）。`ScrollTo` 的参数是 `messages` 的切片下标。消息未分片时，该下标等于列表下标；分片后不再相等。`message.Index` 在 transcript 里与切片下标相同，`focus` 继续存这个数。
+`reader` 在会话非空时创建 `messageSurface`。搜索命中和楼层号都先得到 `messages` 的切片下标，再调用 `view.ScrollTo(slice)`。「最新」调用 `view.ScrollToEnd()`。`ScrollTo` 把切片下标映到该楼第一片的列表下标，再 `ScrollTo(..., s.Start)`。找不到该下标时不滚动。`message.Index` 仍是 `focus` 里的楼层号。
 
-替换时在同一次改动中删除上述列表行，改为：
+`PlainToggle` 在搜索栏里。`Show` 在搜索栏与 `composer` 之间，样式 `fill`，不再包 `ScrollView`。`composer` 继续使用 `reader` 自己的 `markdown.Options`，不带 `OnLink`。
 
-```go
-view := newMessageSurface()
-focus := ui.NewSignal(-1)
-// 搜索工具栏里，在现有按钮旁：
-view.PlainToggle()
-// 搜索栏与 composer 之间，代替 ui.List：
-view.Show(messages, focus)
+用户楼层走 Markdown，复选框再切到纯文本。复制标签是「复制第 N 楼」。
+
+## 5. 建行时的分片扫描
+
+`Show` 在创建列表之前切分每条正文，并记下每楼第一片的列表下标。`ScrollTo` 用这张表。复制读整段 `message.Text`。扫描在 `BenchmarkLongSession` 的首帧区间里完成。
+
+`verification.md` 里分片之前的同命令结果是 35.84 ms/first-frame、290.6 ms/read、17.59 ms/scroll-max。接入逐码位分片之后，首帧变为约 58 ms，滚动最大值下降。本机在改扫描前，于 `native/` 执行：
+
+```text
+go test -bench BenchmarkLongSession -benchtime=2x -run '^$' -count=1
 ```
 
-滚动改为：
+环境为 go1.27.3、darwin/arm64、Apple M5，合成文件 61333818 字节。计量迭代的结果：
 
-```go
-view.ScrollTo(matches[pos])
-view.ScrollToEnd()
+```text
+61.37 ms/first-frame    286.7 ms/read
+1.710 ms/scroll-max     0.2062 ms/scroll-median    0.9039 ms/scroll-p95
 ```
 
-`ScrollTo` 把切片下标映到该楼第一片的列表下标，再 `ScrollTo(..., s.Start)`。找不到该下标时不滚动。`list` 局部变量可以去掉。`composer(draft, &opts)` 保持不动，继续使用 `reader` 里的 `opts`。
+读入加首帧为 348.1 ms。两次计量迭代的首帧是 62.44 ms 与 60.30 ms。合成正文每条约 50KB，都超过 8000 字节，1245 条都会进入扫描。逐码位 `DecodeRuneInString` 读完整段正文。
 
-替换之后，用户楼层也走 Markdown，复选框再切到纯文本。这是相对当前「用户纯文本、其余 Markdown」的行为变化。复制标签保持「复制第 N 楼」，`TestReader` 里对「复制第 334 楼」的点击仍然找得到按钮。
+取舍如下。
 
-`Show` 必须放在已有的有界列里，与现在的 `ui.List(...).Style(fill)` 相同，不要再包 `ScrollView`。
+扫描仍放在 `Show`。阈值改为字节。正文里没有 `` ` `` 也没有 `~` 时，不可能出现围栏行，于是从阈值处向后找换行，只读切点附近的字节。含有这两个字符时按行判断围栏，仍然不逐码位解码。硬切退回到码位边界。
+
+只跳过不超过 8000 字节的正文，这条规则本来就有。本基准的正文都长于阈值，因此不减少这次扫描。把阈值提高到不再切开约 50KB 的正文，滚动时会再次排版整条消息。
+
+扫描不搬进 `readHistory`，也不放到首帧之后。`Show` 若仍等待切分结束，耗时仍计在首帧或读入里。首帧若先按一条消息一行，列表行数和 `ScrollTo` 的下标会在切完之后改变，末条长正文也会在首帧整篇排版。
+
+`parts`、`Show`、`ScrollTo`、复制和 `reader.go` 保持不动。同一命令在改扫描之后的计量结果：
+
+```text
+3.552 ms/first-frame    273.0 ms/read
+0.8842 ms/scroll-max    0.07442 ms/scroll-median    0.4766 ms/scroll-p95
+```
+
+读入加首帧为 276.6 ms。两次计量迭代的首帧是 3.666 ms 与 3.438 ms。读入从 286.7 ms 到 273.0 ms，首帧从 61.37 ms 到 3.552 ms。滚动最大值从 1.710 ms 到 0.8842 ms。扫描仍在首帧区间内。
