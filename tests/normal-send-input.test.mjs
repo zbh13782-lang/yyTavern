@@ -247,9 +247,15 @@ test('provided send rejects forged input, missing identity, groups, and non-comp
             /group chats/,
         );
         assert.throws(
+            () => api.assertProvidedNormalSendApplicable(provided, { type: 'continue' }),
+            /continue/,
+        );
+        assert.throws(
             () => api.assertProvidedNormalSendApplicable(provided, { type: 'impersonate' }),
             /impersonate/,
         );
+        assert.doesNotThrow(() => api.assertProvidedNormalSendApplicable(provided, { type: 'normal' }));
+        assert.doesNotThrow(() => api.assertProvidedNormalSendApplicable(null, { type: 'continue' }));
         assert.throws(
             () => api.assertProvidedNormalSendApplicable(provided, { type: 'normal', dryRun: true }),
             /dry run/,

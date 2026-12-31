@@ -114,9 +114,16 @@ export function assertProvidedNormalSendApplicable(provided, { type, dryRun = fa
     if (!provided) {
         return;
     }
-    if (dryRun || depth || type === 'regenerate' || type === 'swipe' || type === 'quiet' || type === 'impersonate') {
-        const reason = dryRun ? 'dry run' : depth ? 'tool recursion' : String(type);
-        throw new TypeError(`provided normal send does not apply to ${reason}`);
+    if (dryRun) {
+        throw new TypeError('provided normal send does not apply to dry run');
+    }
+    if (depth) {
+        throw new TypeError('provided normal send does not apply to tool recursion');
+    }
+    // Webpage continue has no provided text: an empty composer is what selects that type.
+    // A captured continue would pass the non-empty text into sendMessageAsUser before continuing.
+    if (type !== 'normal') {
+        throw new TypeError(`provided normal send does not apply to ${type}`);
     }
     if (groupId) {
         throw new TypeError('provided normal send does not apply to group chats');

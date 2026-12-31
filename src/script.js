@@ -5463,12 +5463,6 @@ async function GenerateInternal(type, options = {}, dryRun = false) {
     }
 
     if (selected_group && !is_group_generating) {
-        if (providedSend) {
-            // Group sending still reads and clears the composer itself.
-            unblockGeneration(type);
-            assertProvidedSendStillCurrent(providedSend, currentNormalSendIdentity());
-            throw new TypeError('provided normal send does not apply to group chats');
-        }
         if (!dryRun) {
             // Returns the promise that generateGroupWrapper returns; resolves when generation is done
             return generateGroupWrapper(false, type, { quiet_prompt, force_chid, signal: abortController.signal, quietImage, jsonSchema, quietToolRequest });
