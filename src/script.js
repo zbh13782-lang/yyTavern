@@ -405,6 +405,16 @@ import { SimpleMutex } from './scripts/util/SimpleMutex.js';
 import { initPopupMenu } from './scripts/popup-menu.js';
 import { createGenerationIdleGate } from './scripts/util/generation-idle-gate.js';
 import { shouldEmitCharacterMessageEvents, shouldUnblockGenerationAfterUnhandledError } from './scripts/util/generation-lifecycle.js';
+import {
+    ChatChangedBeforeSendError,
+    assertProvidedNormalSendApplicable,
+    assertProvidedSendStillCurrent,
+    isChatInputSlashCommand,
+    normalSendHasPendingComposerFile,
+    readNormalSendInput,
+    resolveNormalSendCommandInput,
+    resolveNormalSendUserText,
+} from './scripts/tauri/generation/normal-send-input.js';
 import { AudioPlayer } from './scripts/audio-player.js';
 import { evaluateMacroEnv, captureContext as captureMacroContext } from './scripts/macros/macro-system.js';
 import { MacroEnvBuilder } from './scripts/macros/engine/MacroEnvBuilder.js';
@@ -2437,7 +2447,7 @@ async function generateFromChatInput() {
         // "Continue on send" is activated when the user hits "send" (or presses enter) on an empty chat box, and the last
         // message was sent from a character (not the user or the system).
         const textareaText = String($('#send_textarea').val());
-        const isSlashCommand = textareaText.trim().startsWith('/');
+        const isSlashCommand = isChatInputSlashCommand(textareaText);
         const lastMessage = chat.at(-1);
         if (power_user.continue_on_send &&
             !hasPendingFileAttachment() &&
@@ -3971,12 +3981,12 @@ export async function generateQuietPrompt({ quietPrompt = '', quietToLoud = fals
  * @param {string} message Text to be sent
  * @returns {Promise<boolean>} Whether the message sending was interrupted
  */
-export async function processCommands(message) {
-    if (!message || !message.trim().startsWith('/')) {
+export async function processCommands(message, { clearChatInput = true } = {}) {
+    if (!isChatInputSlashCommand(message)) {
         return false;
     }
     await executeSlashCommandsOnChatInput(message, {
-        clearChatInput: true,
+        clearChatInput,
     });
     return true;
 }
@@ -5327,7 +5337,46 @@ async function prepareLegacyMcpGenerationContext(dryRun) {
     }
 }
 
-async function GenerateInternal(type, { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, jsonSchema = null, depth = 0, agentMode = false, agentProfileId = null, agentContextPolicy = null, agentSystemPrompt = null, quietToolRequest = null, [LEGACY_MCP_GENERATION_CONTEXT]: inheritedLegacyMcpContext = null } = {}, dryRun = false) {
+function currentNormalSendIdentity() {
+    return {
+        groupId: selected_group || null,
+        characterId: selected_group ? null : (this_chid ?? null),
+        chatId: getCurrentChatId() ?? null,
+    };
+}
+
+async function GenerateInternal(type, options = {}, dryRun = false) {
+    const providedSend = readNormalSendInput(options);
+    assertProvidedNormalSendApplicable(providedSend, {
+        type,
+        dryRun,
+        depth: options.depth ?? 0,
+        groupId: selected_group || null,
+    });
+    if (providedSend) {
+        assertProvidedSendStillCurrent(providedSend, currentNormalSendIdentity());
+    }
+
+    let {
+        automatic_trigger,
+        force_name2,
+        quiet_prompt,
+        quietToLoud,
+        skipWIAN,
+        force_chid,
+        signal,
+        quietImage,
+        quietName,
+        jsonSchema = null,
+        depth = 0,
+        agentMode = false,
+        agentProfileId = null,
+        agentContextPolicy = null,
+        agentSystemPrompt = null,
+        quietToolRequest = null,
+        [LEGACY_MCP_GENERATION_CONTEXT]: inheritedLegacyMcpContext = null,
+    } = options;
+
     console.log('Generate entered');
     setGenerationProgress(0);
     generation_started = new Date();
@@ -5350,7 +5399,22 @@ async function GenerateInternal(type, { automatic_trigger, force_name2, quiet_pr
     const isImpersonate = type == 'impersonate';
 
     if (!(dryRun || depth || type == 'regenerate' || type == 'swipe' || type == 'quiet')) {
-        const interruptedByCommand = await processCommands(String($('#send_textarea').val()));
+        let commandInput;
+        try {
+            commandInput = resolveNormalSendCommandInput({
+                provided: providedSend,
+                currentIdentity: currentNormalSendIdentity(),
+                readComposer: () => $('#send_textarea').val(),
+            });
+        } catch (error) {
+            if (error instanceof ChatChangedBeforeSendError) {
+                unblockGeneration(type);
+            }
+            throw error;
+        }
+        const interruptedByCommand = await processCommands(commandInput.text, {
+            clearChatInput: commandInput.slashClearsComposer,
+        });
 
         if (interruptedByCommand) {
             //$("#send_textarea").val('')[0].dispatchEvent(new Event('input', { bubbles:true }));
@@ -5381,6 +5445,17 @@ async function GenerateInternal(type, { automatic_trigger, force_name2, quiet_pr
             unblockGeneration(type);
             toastr.error(t`Verify that the server is running and accessible.`, t`ST Server cannot be reached`);
             throw new Error('Server unreachable');
+        }
+
+        if (providedSend) {
+            try {
+                assertProvidedSendStillCurrent(providedSend, currentNormalSendIdentity());
+            } catch (error) {
+                if (error instanceof ChatChangedBeforeSendError) {
+                    unblockGeneration(type);
+                }
+                throw error;
+            }
         }
 
         // Hide swipes if not in a dry run.
@@ -5439,10 +5514,19 @@ async function GenerateInternal(type, { automatic_trigger, force_name2, quiet_pr
     const lastMessage = chat.at(-1);
 
     let textareaText;
+    let attachPendingFiles = true;
     if (type !== 'regenerate' && type !== 'swipe' && type !== 'quiet' && !isImpersonate && !dryRun && !depth) {
         is_send_press = true;
-        textareaText = String($('#send_textarea').val());
-        $('#send_textarea').val('')[0].dispatchEvent(new Event('input', { bubbles: true }));
+        const userInput = resolveNormalSendUserText({
+            provided: providedSend,
+            currentIdentity: currentNormalSendIdentity(),
+            readComposer: () => $('#send_textarea').val(),
+        });
+        textareaText = userInput.text;
+        attachPendingFiles = userInput.attachPendingFiles;
+        if (userInput.clearComposer) {
+            $('#send_textarea').val('')[0].dispatchEvent(new Event('input', { bubbles: true }));
+        }
     } else {
         textareaText = '';
         if (lastMessage?.is_user) {
@@ -5486,16 +5570,16 @@ async function GenerateInternal(type, { automatic_trigger, force_name2, quiet_pr
         'continue',
     ];
     //for normal messages sent from user..
-    if ((textareaText != '' || (hasPendingFileAttachment() && !noAttachTypes.includes(type))) && !automatic_trigger && type !== 'quiet' && !dryRun && !depth) {
+    if ((textareaText != '' || (normalSendHasPendingComposerFile(attachPendingFiles) && !noAttachTypes.includes(type))) && !automatic_trigger && type !== 'quiet' && !dryRun && !depth) {
         // If user message contains no text other than bias - send as a system message
         if (messageBias && !removeMacros(textareaText)) {
             sendSystemMessage(system_message_types.GENERIC, ' ', { bias: messageBias });
         } else {
-            await sendMessageAsUserAtProviderBarrier(textareaText, messageBias);
+            await sendMessageAsUserAtProviderBarrier(textareaText, messageBias, attachPendingFiles);
         }
     } else if (textareaText == '' && !automatic_trigger && !dryRun && [undefined, 'normal'].includes(type) && main_api == 'openai' && oai_settings.send_if_empty.trim().length > 0 && !depth) {
         // Use send_if_empty if set and the user message is empty. Only when sending messages normally
-        await sendMessageAsUserAtProviderBarrier(oai_settings.send_if_empty.trim(), messageBias);
+        await sendMessageAsUserAtProviderBarrier(oai_settings.send_if_empty.trim(), messageBias, attachPendingFiles);
     }
 
     const characterFields = getCharacterCardFields();
@@ -7342,9 +7426,10 @@ export function removeMacros(str) {
  * @param {string} [name] Name of the user sending the message. Defaults to name1.
  * @param {string} [avatar] Avatar of the user sending the message. Defaults to user_avatar.
  * @param {string} [commitReason] Current/history scheduling reason.
+ * @param {boolean} [attachPendingFiles=true] When false, leave the webpage file draft unread and unsent.
  * @returns {Promise<any>} A promise that resolves to the message when it is inserted.
  */
-export async function sendMessageAsUser(messageText, messageBias, insertAt = null, compact = false, name = name1, avatar = user_avatar, commitReason = CHAT_COMMIT_REASON.MUTATION) {
+export async function sendMessageAsUser(messageText, messageBias, insertAt = null, compact = false, name = name1, avatar = user_avatar, commitReason = CHAT_COMMIT_REASON.MUTATION, attachPendingFiles = true) {
     messageText = getRegexedString(messageText, regex_placement.USER_INPUT);
 
     const message = {
@@ -7372,7 +7457,11 @@ export async function sendMessageAsUser(messageText, messageBias, insertAt = nul
         message.mes = removeMacros(message.mes);
     }
 
-    await populateFileAttachment(message);
+    // populateFileAttachment reads #file_form_input, uploads, and resets #file_form in finally.
+    // That reset hides the attachment bar. A provided send does not own this draft.
+    if (attachPendingFiles) {
+        await populateFileAttachment(message);
+    }
     statMesProcess(message, 'user', characters, this_chid, '');
 
     chat_metadata.tainted = true;
@@ -7400,7 +7489,7 @@ export async function sendMessageAsUser(messageText, messageBias, insertAt = nul
     return message;
 }
 
-export function sendMessageAsUserAtProviderBarrier(messageText, messageBias) {
+export function sendMessageAsUserAtProviderBarrier(messageText, messageBias, attachPendingFiles = true) {
     return sendMessageAsUser(
         messageText,
         messageBias,
@@ -7409,6 +7498,7 @@ export function sendMessageAsUserAtProviderBarrier(messageText, messageBias) {
         name1,
         user_avatar,
         CHAT_COMMIT_REASON.PROVIDER_BARRIER,
+        attachPendingFiles,
     );
 }
 
