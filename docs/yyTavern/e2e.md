@@ -119,4 +119,71 @@ yy-stdio: 管道已关闭
 
 - `docs/yyTavern/handoff.md` 仍把协议记为 `f166387`，并写「§11 四项未决」。`1616618` 的 `protocol.md` 第 11 节标题是「已决」，共六项。本线程没有改 `handoff.md`。
 - 子进程在管道关闭后继续留在 `mygo.App.Run()`。本工具按「断开退出」判失败。客户端与协议文件不在本线程范围内。
-- 宿主侧验收和 TT 完整联调仍不启动。未证实隔离之前不启动真实 TT。
+- 宿主侧验收和 TT 完整联调仍不启动。未证实隔离之前不启动真实 TT。隔离条件的后续记录见下一节。
+
+## 完整 TT 隔离启动条件
+
+独立 bundle 标识、临时 portable 数据根、独立 WebView 存储、隔离浏览器缓存这四项没有同时成立。本节不编译 TT，不启动 `com.tauritavern.client`，也不启动覆盖标识后的包。
+
+### 编译期覆盖
+
+仓库已有的覆盖方法是 Tauri CLI 的 `--config`。本机 `@tauri-apps/cli` 为 2.12.2。该版本在加载配置时把 `--config` 的 JSON 写入环境变量 `TAURI_CONFIG`（tauri-cli 2.12.2 `crates/tauri-cli/src/helpers/config.rs` 的 `load_config`）。`tauri-build` 2.7.2 与 `tauri-codegen` 2.7.2 用 `json_patch::merge` 把这个 JSON 合并进 `tauri.conf.json` 的解析结果。合并只存在于这次编译，不写回已跟踪文件。
+
+`src-tauri/crates/tauritavern/Info.macos.plist` 没有 `CFBundleIdentifier`。打包时 `BundleSettings.identifier` 取合并后的 `identifier`（同一 CLI 版本 `crates/tauri-cli/src/interface/rust.rs`）。因此只覆盖 `identifier` 就会改 macOS 包标识和编译进程序的配置标识。
+
+覆盖文件是 `tests/yy-native-e2e/tauri.isolated.conf.json`，内容只有 `"identifier": "com.tauritavern.e2e.isolated"`。已跟踪的 `tauri.conf.json` 保持 `com.tauritavern.client`。预检 `tests/yy-native-e2e/precheck.mjs` 只读这两份 JSON，按同一合并规则检查结果。它不读用户目录，不启动子进程。直接执行且没有 `NODE_TEST_CONTEXT` 时才进入 `main`。
+
+换标识不需要在宿主组合层增加测试入口。
+
+最小编译命令如下。本线程没有执行。`TAURITAVERN_SKIP_WEB_BUILD=1` 让 `scripts/tauri-before-build.mjs` 跳过前端构建。命令本身仍会编译 Rust。`--bundles app` 才会写出带新标识的 `.app`。`scripts/build-portable.mjs` 使用 `--no-bundle --features portable`，不改 `identifier`，产物没有独立 Bundle Identifier。
+
+```sh
+TAURITAVERN_SKIP_WEB_BUILD=1 node scripts/tauri-app.mjs build --bundles app --config tests/yy-native-e2e/tauri.isolated.conf.json
+```
+
+工作目录是仓库根。产物若出现在 `src-tauri/target`，该目录位于用户主目录内。将来运行前要把整个 `.app` 复制到主目录之外的临时目录。本线程没有产物。
+
+### portable 数据根
+
+`--config` 的合并结果里没有 portable 数据根。数据根由运行时决定。`TAURITAVERN_RUNTIME_MODE=portable` 时，`resolve_portable_runtime_paths` 把 `app_root` 设为 `current_exe()` 的父目录，`RuntimePaths::new` 把 `data_root` 设为 `app_root/data`（`src-tauri/crates/tauritavern/src/infrastructure/paths.rs`）。同一目录的 `tauritavern-runtime.json` 会把 `data_root` 换成文件里的路径。`ensure_startup_paths` 会创建 data 与 logs。
+
+将来只有在临时目录里的 `.app` 存在、且 `Contents/MacOS` 下没有 `tauritavern-runtime.json` 时，才能对包内可执行文件设置 `TAURITAVERN_RUNTIME_MODE=portable`。数据目录会建在包内可执行文件旁边。本线程没有执行。
+
+`app.appDirectoriesOverride` 只改变标准模式的 `app_data_dir()`。portable 分支不读它。macOS 上 WKWebView 的数据也不走这个目录。隔离步骤不使用该字段。
+
+### WebView 存储与浏览器缓存
+
+`--config` 不能把这两项移出默认库。
+
+`WindowConfig.data_store_identifier` 存在于 `tauri-utils` 2.10.1。`tauri-runtime` 2.12.1 `src/webview.rs` 的 `From<&WindowConfig> for WebviewAttributes` 不读取 `data_store_identifier`，也不读取 `data_directory`。`create_main_window` 通过 `WebviewWindowBuilder::from_config` 建窗，配置里的字段到不了 WKWebView。
+
+wry 0.57.0 `src/wkwebview/mod.rs` 在未提供 `data_store_identifier` 时使用 `WKWebsiteDataStore::defaultDataStore`。`data_directory` 在 WKWebView 上不可用；`tauri` 2.12.3 把 `data_store_identifier` 标成这项的替代，且只在 macOS 14 及以上生效。
+
+需要改的位置在 `src-tauri/crates/tauritavern/src/app/host/window.rs` 的 `create_main_window`。本线程不改这个文件。
+
+1. 主窗口 builder 在 `build()` 之前调用 `data_store_identifier`。`build()` 在该函数第 125 行。
+2. 同函数第 93–100 行的 popup `WebviewWindowBuilder` 在 `build()` 之前做同样的调用。popup 不经过 `from_config`。
+
+参数是 16 字节 UUID。这个库按 UUID 放在应用容器里，调用方不能把缓存目录指到临时路径。浏览器缓存因此不能落到用户主目录之外。
+
+只更换 bundle 标识时，默认库不再使用 `com.tauritavern.client` 的容器，容器仍在用户目录。四项没有同时成立，所以不启动任何 TT 包。
+
+WebView 的调用应加在现有 `create_main_window`。不为这项再做一个测试专用二进制。
+
+### 本轮预检
+
+工作目录是 `/Users/bohao/Desktop/yyTavern/.worktrees/e2e`。没有执行上面的编译命令，也没有启动 TT。
+
+`node --check tests/yy-native-e2e/precheck.mjs` 退出码 0。
+
+`node tests/yy-native-e2e/precheck.mjs` 退出码 0。输出：
+
+```text
+跟踪配置 identifier: com.tauritavern.client
+合并后 identifier: com.tauritavern.e2e.isolated
+进程: 未编译，未启动
+```
+
+`node --test --test-reporter tap tests/yy-native-e2e/precheck.mjs` 退出码 0。测试运行器把该文件计为 1 个通过项。输出里没有上面三行，`main` 没有执行。
+
+请 Codex 决策：是否由宿主线程修改上述两处 builder。在该改动进入可运行的包之前，本线程不把 TT 隔离标成完整，也不运行正式标识或覆盖标识。
