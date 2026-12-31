@@ -1,6 +1,6 @@
 # 导航集成顺序与接口测试
 
-本文只记录主树 `yy/macos` 上已合入的两个固定提交，以及随后接入的第三项导航。`yy/bridge` 未合入。`handoff.md` 不在本文范围。
+本文记录主树 `yy/macos` 上已合入的固定提交，以及导航第三项的接入。`handoff.md` 不在本文范围。
 
 ## 顺序
 
@@ -43,4 +43,34 @@
 cd native && GOSUMDB=sum.golang.org gofmt -w navigation.go navigation_test.go && GOSUMDB=sum.golang.org go vet ./... && GOSUMDB=sum.golang.org go test -count=1 ./...
 ```
 
-完整 `pnpm run check`、最终合并与打包不在本次。本机没有完整 Xcode，`actool` 契约测试的失败留到下一轮原样保留，不跳过、不改测试、不安装 Xcode。
+导航提交 `0654889` 当时没有跑完整 `pnpm run check`。该检查在 `8d67147` 之后执行，分项见下文。本机没有完整 Xcode。打包尚未在本轮重建。
+
+## 后续合入
+
+| 合并提交 | 合入提交 | 内容 |
+| --- | --- | --- |
+| `e0e156c` | `34cc118` | 资源页角色卡文本块选择，并保留重复世界书行 |
+| `8d67147` | `4e500ce` | 发送跳过网页待发附件，进入生成前拒绝斜杠命令。祖先 `99f73dc`、`78fb527` 随历史可达 |
+| `9929cfc` | `90f8fc6` | `native/surface.go`、`native/surface_test.go`。祖先 `25bc4c4` 带入 `docs/yyTavern/surface.md` |
+
+三次都先 `git merge-tree --write-tree`，索引干净后再 `git merge --no-ff`。`9929cfc` 相对第一父只增加上述三个文件，没有改 `native/reader.go`。
+
+## 检查
+
+`8d67147` 上执行 `pnpm run check`。环境为 `RUSTUP_TOOLCHAIN=nightly-2026-11-08`、`GOSUMDB=sum.golang.org`、`PLAYWRIGHT_SKIP_BROWSER_GC=1`。退出码 1，停在 `test:contracts`。此前通过：`check:platform`、`check:frontend`、`check:types`、`check:lint`、`check:logging-boundaries`、`check:rust-boundaries`、`check:rust:fmt`、`test:perf`。
+
+`test:contracts` 为 351 项，350 通过，1 失败。失败项是 `tests/tauri-icons-contract.test.mjs:16`：`xcrun` 找不到 `actool`，退出码 72。未改契约，未安装 Xcode。
+
+`pnpm run check` 因此没有跑到后面三项。随后按原脚本补跑，并加上 `CARGO_BUILD_JOBS=4`、`RUST_TEST_THREADS=4`：
+
+| 命令 | 结果 |
+| --- | --- |
+| `pnpm run test:dom` | `rstest`：87 个文件、392 通过、0 失败。`rstest --browser.name webkit`：87 个文件、392 通过、0 失败 |
+| `pnpm run test:rust` | 21 个套件，1341 通过，0 失败，1 忽略 |
+| `pnpm run check:rust:clippy` | 结束，无警告输出 |
+
+## 消息行
+
+`9929cfc` 之后，`newMessageSurface` 只存在于 `native/surface.go`。`reader.go`、`navigation.go`、`library.go` 都没有调用它。阅读器仍使用原有消息列表。消息行尚未接线。
+
+`cd native && GOSUMDB=sum.golang.org go vet ./...` 无输出。`go test -count=1 ./...` 结果为 `ok yytavern 1.724s`。`TestSurfaceRows`、`TestSurfaceLongText`、`TestSurfaceTextParts` 随包测试运行。本轮没有改 `reader.go` 或其他源码。
