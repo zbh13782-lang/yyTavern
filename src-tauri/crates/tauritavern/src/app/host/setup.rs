@@ -41,6 +41,7 @@ pub(super) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
 
     // 3. Bring up observability before emitting user-visible startup diagnostics.
     super::observability::install(app, &app_handle, &runtime_paths)?;
+    crate::presentation::commands::yy_native_reader_commands::install(app);
 
     #[cfg(desktop)]
     super::observability::emit_pending_runtime_migration_error(&runtime_paths);

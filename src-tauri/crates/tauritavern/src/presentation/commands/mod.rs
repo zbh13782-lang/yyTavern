@@ -71,3 +71,4 @@ mod user_endpoint_access;
 pub mod vector_commands;
 pub mod window_layout_commands;
 pub mod world_info_commands;
+pub mod yy_native_reader_commands;

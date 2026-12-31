@@ -1,0 +1,698 @@
+use std::ffi::OsStr;
+use std::io::{Read, Write};
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+
+use serde_json::{Value, json};
+
+use crate::model::{MAX_LINE, RejectReason};
+use crate::{NativeReader, ReaderError, flag_enabled};
+
+#[test]
+fn flag_is_the_exact_argument() {
+    assert!(flag_enabled(["--yy-native-reader"]));
+    assert!(flag_enabled(["--yy-native-reader", "/tmp/not-a-program"]));
+    assert!(!flag_enabled(std::iter::empty::<&str>()));
+    assert!(!flag_enabled(["--yy-native-reader=1"]));
+    assert!(!flag_enabled(["--yy-native-reader-extra"]));
+}
+
+#[test]
+fn disabled_publish_does_not_start() {
+    let reader = NativeReader::off();
+    assert!(!reader.enabled());
+    assert!(!reader.publish(None).unwrap());
+    assert!(!reader.publish(Some(json!({ "extra": true }))).unwrap());
+}
+
+#[test]
+fn failed_start_rejects_publish() {
+    let reader = NativeReader::failed();
+    assert!(reader.enabled());
+    assert_eq!(reader.publish(None).unwrap_err(), ReaderError::NotRunning);
+}
+
+#[cfg(unix)]
+#[test]
+fn sibling_command_is_only_the_named_executable() {
+    let program = crate::drive::sibling_program(Path::new(
+        "/Applications/TauriTavern.app/Contents/MacOS/tauritavern",
+    ))
+    .unwrap();
+    assert_eq!(
+        program,
+        PathBuf::from("/Applications/TauriTavern.app/Contents/MacOS/yyTavern")
+    );
+    let command = crate::drive::stdio_command(&program);
+    assert_eq!(command.get_program(), program.as_os_str());
+    let args: Vec<_> = command.get_args().collect();
+    assert_eq!(args, [OsStr::new("--tt-stdio")]);
+    assert!(crate::drive::sibling_program(Path::new("tauritavern")).is_err());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn missing_sibling_fails_without_a_fallback() {
+    let current = std::env::current_exe().unwrap();
+    let program = crate::drive::sibling_program(&current).unwrap();
+    assert_eq!(program.file_name().unwrap(), "yyTavern");
+    if program.exists() {
+        return;
+    }
+    match NativeReader::spawn_sibling() {
+        Err(ReaderError::Spawn) => {}
+        Err(error) => panic!("unexpected error: {error}"),
+        Ok(_) => panic!("sibling started"),
+    }
+}
+
+#[cfg(unix)]
+struct Peer {
+    to_parent: Option<std::io::PipeWriter>,
+    from_parent: std::io::PipeReader,
+    pending: Vec<u8>,
+}
+
+#[cfg(unix)]
+enum ReadLine {
+    Line(Vec<u8>),
+    Eof,
+    Idle,
+}
+
+#[cfg(unix)]
+fn pair() -> (NativeReader, Peer) {
+    let (parent_read, child_write) = std::io::pipe().unwrap();
+    let (child_read, parent_write) = std::io::pipe().unwrap();
+    let reader = crate::attach(parent_read, parent_write);
+    (
+        reader,
+        Peer {
+            to_parent: Some(child_write),
+            from_parent: child_read,
+            pending: Vec::new(),
+        },
+    )
+}
+
+#[cfg(unix)]
+impl Peer {
+    fn send(&mut self, text: &str) {
+        let mut line = text.as_bytes().to_vec();
+        if !line.ends_with(b"\n") {
+            line.push(b'\n');
+        }
+        self.to_parent.as_mut().unwrap().write_all(&line).unwrap();
+    }
+
+    fn send_raw(&mut self, bytes: &[u8]) {
+        let _ = self.to_parent.as_mut().unwrap().write_all(bytes);
+    }
+
+    fn close_write(&mut self) {
+        self.to_parent.take();
+    }
+
+    fn frame(&mut self) -> Value {
+        match self.read_line(2_000) {
+            ReadLine::Line(bytes) => serde_json::from_slice(&bytes).unwrap(),
+            ReadLine::Eof => panic!("expected frame, connection closed"),
+            ReadLine::Idle => panic!("expected frame, timed out"),
+        }
+    }
+
+    fn assert_idle(&mut self) {
+        match self.read_line(0) {
+            ReadLine::Idle => {}
+            ReadLine::Line(bytes) => {
+                panic!("unexpected frame {}", String::from_utf8_lossy(&bytes))
+            }
+            ReadLine::Eof => panic!("unexpected eof"),
+        }
+    }
+
+    fn assert_eof(&mut self) {
+        match self.read_line(2_000) {
+            ReadLine::Eof => {}
+            ReadLine::Line(bytes) => {
+                panic!("expected eof, got {}", String::from_utf8_lossy(&bytes))
+            }
+            ReadLine::Idle => panic!("expected eof, timed out"),
+        }
+    }
+
+    fn read_line(&mut self, timeout_ms: i32) -> ReadLine {
+        loop {
+            if let Some(pos) = self.pending.iter().position(|byte| *byte == b'\n') {
+                let mut line: Vec<u8> = self.pending.drain(..=pos).collect();
+                line.pop();
+                return ReadLine::Line(line);
+            }
+            let wait = if self.pending.is_empty() {
+                timeout_ms
+            } else {
+                2_000
+            };
+            if !poll_in(self.from_parent.as_raw_fd(), wait) {
+                return ReadLine::Idle;
+            }
+            let mut buf = [0u8; 4096];
+            match self.from_parent.read(&mut buf) {
+                Ok(0) => return ReadLine::Eof,
+                Ok(n) => self.pending.extend_from_slice(&buf[..n]),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return ReadLine::Eof,
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn poll_in(fd: std::os::fd::RawFd, timeout_ms: i32) -> bool {
+    let mut fds = [libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    }];
+    loop {
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), 1, timeout_ms) };
+        if rc < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return false;
+        }
+        return rc > 0;
+    }
+}
+
+#[cfg(unix)]
+fn row(index: u64, author: &str, text: &str, role: &str, rich: bool) -> Value {
+    json!({
+        "index": index,
+        "author": author,
+        "text": text,
+        "role": role,
+        "rich": rich
+    })
+}
+
+#[cfg(unix)]
+fn projection(kind: &str, id: &str, chat_id: &str, total: u64, rows: Vec<Value>) -> Value {
+    json!({
+        "target": { "kind": kind, "id": id, "chatId": chat_id },
+        "total": total,
+        "rows": rows
+    })
+}
+
+#[cfg(unix)]
+fn character(text: &str) -> Value {
+    projection(
+        "character",
+        "角色甲",
+        "聊天一",
+        2,
+        vec![
+            row(0, "甲", "第一句", "user", false),
+            row(1, "乙", text, "assistant", true),
+        ],
+    )
+}
+
+#[cfg(unix)]
+fn handshake(reader: &NativeReader, peer: &mut Peer) {
+    peer.send(r#"{"v":1,"type":"hello"}"#);
+    assert_eq!(peer.frame()["type"], "ready");
+    peer.send(r#"{"v":1,"type":"subscribe"}"#);
+    assert!(reader.publish(None).unwrap());
+    peer.assert_idle();
+}
+
+#[cfg(unix)]
+fn ack(peer: &mut Peer, frame: &Value) {
+    peer.send(
+        &json!({
+            "v": 1,
+            "type": "ack",
+            "handle": frame["handle"],
+            "epoch": frame["epoch"],
+            "seq": frame["seq"]
+        })
+        .to_string(),
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn handshake_without_projection_writes_ready_only() {
+    let (reader, mut peer) = pair();
+    handshake(&reader, &mut peer);
+}
+
+#[cfg(unix)]
+#[test]
+fn projection_before_hello_is_held_until_subscribe() {
+    let (reader, mut peer) = pair();
+    assert!(reader.publish(Some(character("后写"))).unwrap());
+    peer.assert_idle();
+    peer.send(r#"{"v":1,"type":"hello"}"#);
+    assert_eq!(peer.frame()["type"], "ready");
+    peer.assert_idle();
+    peer.send(r#"{"v":1,"type":"subscribe"}"#);
+    let snapshot = peer.frame();
+    assert_eq!(snapshot["type"], "snapshot");
+    assert_eq!(snapshot["rows"][1]["text"], "后写");
+}
+
+#[cfg(unix)]
+#[test]
+fn snapshot_uses_parent_sequence_and_absolute_indexes() {
+    let (reader, mut peer) = pair();
+    handshake(&reader, &mut peer);
+    assert!(reader.publish(Some(character("带标记"))).unwrap());
+    let snapshot = peer.frame();
+    assert_eq!(snapshot["v"], 1);
+    assert_eq!(snapshot["type"], "snapshot");
+    assert_eq!(snapshot["handle"], "h-1");
+    assert_eq!(snapshot["epoch"], 1);
+    assert_eq!(snapshot["revision"], 1);
+    assert_eq!(snapshot["seq"], 1);
+    assert_eq!(snapshot["total"], 2);
+    assert_eq!(snapshot["target"]["kind"], "character");
+    assert_eq!(snapshot["target"]["id"], "角色甲");
+    assert_eq!(snapshot["target"]["chatId"], "聊天一");
+    assert_eq!(snapshot["rows"][0]["index"], 0);
+    assert_eq!(snapshot["rows"][1]["index"], 1);
+    assert_eq!(snapshot["rows"][1]["rich"], true);
+    assert_eq!(snapshot["rows"][1]["text"], "带标记");
+    ack(&mut peer, &snapshot);
+}
+
+#[cfg(unix)]
+#[test]
+fn empty_and_windowed_rows_follow_total() {
+    let (reader, mut peer) = pair();
+    handshake(&reader, &mut peer);
+    assert!(
+        reader
+            .publish(Some(projection("group", "分组甲", "聊天二", 0, vec![])))
+            .unwrap()
+    );
+    let empty = peer.frame();
+    assert_eq!(empty["total"], 0);
+    assert_eq!(empty["rows"], json!([]));
+    assert_eq!(empty["target"]["kind"], "group");
+    ack(&mut peer, &empty);
+
+    let rows: Vec<_> = (2..52)
+        .map(|index| row(index, "甲", "句", "system", false))
+        .collect();
+    assert!(
+        reader
+            .publish(Some(projection("group", "分组甲", "聊天二", 52, rows)))
+            .unwrap()
+    );
+    let window = peer.frame();
+    assert_eq!(window["rows"].as_array().unwrap().len(), 50);
+    assert_eq!(window["rows"][0]["index"], 2);
+    assert_eq!(window["rows"][49]["index"], 51);
+    assert_eq!(window["epoch"], empty["epoch"]);
+    assert_eq!(window["revision"], 2);
+    assert_eq!(window["seq"], 2);
+    assert_eq!(window["handle"], empty["handle"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_projection_does_not_write_or_close() {
+    let (reader, mut peer) = pair();
+    handshake(&reader, &mut peer);
+    let cases = [
+        (
+            projection("character", "a/b", "聊天一", 0, vec![]),
+            RejectReason::Path,
+        ),
+        (
+            projection("character", "~x", "聊天一", 0, vec![]),
+            RejectReason::Path,
+        ),
+        (
+            projection("character", "C:foo", "聊天一", 0, vec![]),
+            RejectReason::Path,
+        ),
+        (
+            projection("character", "角色甲", "a\\b", 0, vec![]),
+            RejectReason::Path,
+        ),
+        (
+            projection(
+                "character",
+                "角色甲",
+                "聊天一",
+                2,
+                vec![row(0, "甲", "只一行", "user", false)],
+            ),
+            RejectReason::RowLength,
+        ),
+        (
+            projection(
+                "character",
+                "角色甲",
+                "聊天一",
+                2,
+                vec![
+                    row(1, "甲", "错位", "user", false),
+                    row(2, "乙", "错位", "assistant", false),
+                ],
+            ),
+            RejectReason::Index,
+        ),
+        (
+            json!({
+                "target": { "kind": "character", "id": "角色甲", "chatId": "聊天一" },
+                "total": 0,
+                "rows": [],
+                "extra": true
+            }),
+            RejectReason::UndeclaredField,
+        ),
+        (
+            json!({
+                "target": { "kind": "character", "id": "角色甲", "chatId": "聊天一", "extra": 1 },
+                "total": 0,
+                "rows": []
+            }),
+            RejectReason::UndeclaredField,
+        ),
+        (
+            projection(
+                "character",
+                "角色甲",
+                "聊天一",
+                1,
+                vec![json!({
+                    "index": 0,
+                    "author": "甲",
+                    "text": "句",
+                    "role": "narrator",
+                    "rich": false
+                })],
+            ),
+            RejectReason::BadEnum,
+        ),
+        (
+            json!({
+                "target": { "kind": "character", "id": "角色甲", "chatId": "聊天一" },
+                "total": 1,
+                "rows": [{
+                    "index": 0,
+                    "author": "甲",
+                    "text": "句",
+                    "role": "user",
+                    "rich": false,
+                    "extra": true
+                }]
+            }),
+            RejectReason::UndeclaredField,
+        ),
+        (
+            json!({
+                "target": { "kind": "character", "id": "角色甲", "chatId": "聊天一" },
+                "total": 1.0,
+                "rows": []
+            }),
+            RejectReason::OutOfBounds,
+        ),
+        (
+            json!({
+                "target": { "kind": "character", "id": "角色甲", "chatId": "聊天一" },
+                "total": 1.5,
+                "rows": []
+            }),
+            RejectReason::OutOfBounds,
+        ),
+        (
+            json!({
+                "target": { "kind": "character", "id": "角色甲", "chatId": "聊天一" },
+                "total": 1,
+                "rows": [{
+                    "index": 0.0,
+                    "author": "甲",
+                    "text": "句",
+                    "role": "user",
+                    "rich": false
+                }]
+            }),
+            RejectReason::OutOfBounds,
+        ),
+    ];
+    for (value, reason) in cases {
+        assert_eq!(
+            reader.publish(Some(value)).unwrap_err(),
+            ReaderError::Rejected(reason)
+        );
+    }
+    peer.assert_idle();
+    assert!(reader.publish(Some(character("仍然可写"))).unwrap());
+    assert_eq!(peer.frame()["rows"][1]["text"], "仍然可写");
+}
+
+#[cfg(unix)]
+#[test]
+fn same_target_updates_collapse_until_ack() {
+    let (reader, mut peer) = pair();
+    handshake(&reader, &mut peer);
+    reader.publish(Some(character("一"))).unwrap();
+    let first = peer.frame();
+    reader.publish(Some(character("二"))).unwrap();
+    reader.publish(Some(character("三"))).unwrap();
+    peer.assert_idle();
+    ack(&mut peer, &first);
+    let second = peer.frame();
+    assert_eq!(second["rows"][1]["text"], "三");
+    assert_eq!(second["handle"], first["handle"]);
+    assert_eq!(second["epoch"], first["epoch"]);
+    assert_eq!(second["revision"], 2);
+    assert_eq!(second["seq"], 2);
+    peer.assert_idle();
+}
+
+#[cfg(unix)]
+#[test]
+fn null_before_a_handle_writes_nothing() {
+    let (reader, mut peer) = pair();
+    peer.send(r#"{"v":1,"type":"hello"}"#);
+    assert_eq!(peer.frame()["type"], "ready");
+    peer.send(r#"{"v":1,"type":"subscribe"}"#);
+    assert!(reader.publish(None).unwrap());
+    peer.assert_idle();
+    assert!(reader.publish(Some(character("留下"))).unwrap());
+    assert_eq!(peer.frame()["seq"], 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn null_after_a_handle_ends_closed() {
+    let (reader, mut peer) = pair();
+    handshake(&reader, &mut peer);
+    reader.publish(Some(character("在"))).unwrap();
+    let snapshot = peer.frame();
+    assert!(reader.publish(None).unwrap());
+    let end = peer.frame();
+    assert_eq!(end["type"], "end");
+    assert_eq!(end["reason"], "closed");
+    assert_eq!(end["handle"], snapshot["handle"]);
+    assert_eq!(end["epoch"], snapshot["epoch"]);
+    assert_eq!(end["seq"], 2);
+    peer.assert_idle();
+}
+
+#[cfg(unix)]
+#[test]
+fn target_change_keeps_epoch_on_the_same_target() {
+    let (reader, mut peer) = pair();
+    handshake(&reader, &mut peer);
+    reader.publish(Some(character("角色"))).unwrap();
+    let character_frame = peer.frame();
+    reader
+        .publish(Some(projection(
+            "group",
+            "分组甲",
+            "聊天二",
+            1,
+            vec![row(0, "群", "系统", "system", false)],
+        )))
+        .unwrap();
+    let changed = peer.frame();
+    assert_eq!(changed["type"], "end");
+    assert_eq!(changed["reason"], "changed");
+    assert_eq!(changed["handle"], "h-1");
+    assert_eq!(changed["seq"], 2);
+    peer.assert_idle();
+    peer.send(r#"{"v":1,"type":"subscribe"}"#);
+    let group = peer.frame();
+    assert_eq!(group["handle"], "h-2");
+    assert_eq!(group["epoch"], 2);
+    assert_eq!(group["revision"], 1);
+    assert_eq!(group["seq"], 1);
+    assert_eq!(group["target"]["kind"], "group");
+    ack(&mut peer, &group);
+    reader.publish(Some(character("回到角色"))).unwrap();
+    let back_end = peer.frame();
+    assert_eq!(back_end["reason"], "changed");
+    assert_eq!(back_end["handle"], "h-2");
+    peer.send(r#"{"v":1,"type":"subscribe"}"#);
+    let again = peer.frame();
+    assert_eq!(again["handle"], "h-3");
+    assert_eq!(again["epoch"], character_frame["epoch"]);
+    assert_eq!(again["revision"], 2);
+    assert_eq!(again["seq"], 1);
+    assert_eq!(again["rows"][1]["text"], "回到角色");
+}
+
+#[cfg(unix)]
+#[test]
+fn cancel_ignores_a_late_ack_and_accepts_the_next_subscribe() {
+    let (reader, mut peer) = pair();
+    handshake(&reader, &mut peer);
+    reader.publish(Some(character("待取消"))).unwrap();
+    let snapshot = peer.frame();
+    peer.send(
+        &json!({
+            "v": 1,
+            "type": "cancel",
+            "handle": snapshot["handle"],
+            "epoch": snapshot["epoch"]
+        })
+        .to_string(),
+    );
+    let end = peer.frame();
+    assert_eq!(end["reason"], "cancelled");
+    assert_eq!(end["seq"], 2);
+    ack(&mut peer, &snapshot);
+    peer.send(
+        &json!({
+            "v": 1,
+            "type": "cancel",
+            "handle": snapshot["handle"],
+            "epoch": snapshot["epoch"]
+        })
+        .to_string(),
+    );
+    peer.send(r#"{"v":1,"type":"subscribe"}"#);
+    assert!(reader.publish(Some(character("新的"))).unwrap());
+    let next = peer.frame();
+    assert_eq!(next["handle"], "h-2");
+    assert_eq!(next["seq"], 1);
+    assert_eq!(next["rows"][1]["text"], "新的");
+}
+
+#[cfg(unix)]
+#[test]
+fn shutdown_writes_closed_before_dropping_the_pipe() {
+    let (reader, mut peer) = pair();
+    handshake(&reader, &mut peer);
+    reader.publish(Some(character("退出"))).unwrap();
+    let snapshot = peer.frame();
+    reader.shutdown();
+    let end = peer.frame();
+    assert_eq!(end["type"], "end");
+    assert_eq!(end["reason"], "closed");
+    assert_eq!(end["handle"], snapshot["handle"]);
+    assert_eq!(end["seq"], 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn illegal_frames_close_the_pipe() {
+    expect_closed(|_reader, peer| peer.send(r#"{"v":1,"type":"nope"}"#));
+    expect_closed(|_reader, peer| peer.send(r#"{"v":1,"type":"hello","extra":true}"#));
+    expect_closed(|_reader, peer| {
+        peer.send(r#"{"v":1,"type":"end","handle":"h-1","epoch":1,"seq":1,"reason":"closed"}"#)
+    });
+    expect_closed(|_reader, peer| peer.send(r#"{"v":2,"type":"subscribe"}"#));
+    expect_closed(|_reader, peer| peer.send_raw(&[0xff, b'\n']));
+    expect_closed(|_reader, peer| {
+        peer.send_raw(br#"{"v":1,"type":"subscribe""#);
+        peer.close_write();
+    });
+    expect_closed(|reader, peer| {
+        reader.publish(Some(character("在途"))).unwrap();
+        let snapshot = peer.frame();
+        peer.send(
+            &json!({
+                "v": 1,
+                "type": "ack",
+                "handle": snapshot["handle"],
+                "epoch": snapshot["epoch"],
+                "seq": 99
+            })
+            .to_string(),
+        );
+    });
+    expect_closed(|_reader, peer| peer.send(r#"{"v":1,"type":"subscribe"}"#));
+    expect_closed(|_reader, peer| {
+        let mut bytes = vec![b'a'; MAX_LINE];
+        bytes.push(b'\n');
+        peer.send_raw(&bytes);
+    });
+}
+
+#[cfg(unix)]
+fn expect_closed(bad: impl FnOnce(&NativeReader, &mut Peer)) {
+    let (reader, mut peer) = pair();
+    handshake(&reader, &mut peer);
+    bad(&reader, &mut peer);
+    assert_eq!(
+        reader.publish(Some(character("之后"))).unwrap_err(),
+        ReaderError::Closed
+    );
+    peer.assert_eof();
+}
+
+#[cfg(unix)]
+#[test]
+fn malformed_ack_after_end_still_closes() {
+    let (reader, mut peer) = pair();
+    handshake(&reader, &mut peer);
+    reader.publish(Some(character("结束"))).unwrap();
+    let snapshot = peer.frame();
+    peer.send(
+        &json!({
+            "v": 1,
+            "type": "cancel",
+            "handle": snapshot["handle"],
+            "epoch": snapshot["epoch"]
+        })
+        .to_string(),
+    );
+    assert_eq!(peer.frame()["reason"], "cancelled");
+    peer.send(
+        &json!({
+            "v": 1,
+            "type": "ack",
+            "handle": snapshot["handle"],
+            "epoch": snapshot["epoch"],
+            "seq": snapshot["seq"],
+            "extra": true
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        reader.publish(Some(character("不再"))).unwrap_err(),
+        ReaderError::Closed
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn reader_drop_does_not_stick() {
+    let (sender, receiver) = mpsc::channel();
+    let (reader, _peer) = pair();
+    sender.send(reader).unwrap();
+    drop(receiver.recv().unwrap());
+}
