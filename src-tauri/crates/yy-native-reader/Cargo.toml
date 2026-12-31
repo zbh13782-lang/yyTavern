@@ -13,3 +13,8 @@ tracing = "0.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[[bin]]
+name = "yy-native-reader-accept"
+path = "src/bin/accept.rs"
+test = false

@@ -6,14 +6,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::model::{MAX_LINE, Projection, ReaderError};
 use crate::session::Session;
 
 const WAKE_TIMEOUT: Duration = Duration::from_millis(500);
+pub(crate) const ACK_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) struct Supervisor {
     shared: Arc<Shared>,
@@ -27,6 +28,14 @@ struct Shared {
     closed: AtomicBool,
     queue: Mutex<VecDeque<Control>>,
     wake: Mutex<File>,
+    progress: Mutex<Progress>,
+    progress_cv: Condvar,
+}
+
+struct Progress {
+    written: u64,
+    acked: u64,
+    closed: bool,
 }
 
 enum Control {
@@ -67,17 +76,18 @@ pub(crate) fn spawn_sibling() -> Result<Supervisor, ReaderError> {
     let inbound = unsafe { File::from_raw_fd(stdout.into_raw_fd()) };
     let outbound = unsafe { File::from_raw_fd(stdin.into_raw_fd()) };
     let pid = i32::try_from(child.id()).ok().filter(|pid| *pid > 0);
-    start(Some(inbound), outbound, reap.0.take(), pid)
+    start(Some(inbound), outbound, reap.0.take(), pid, ACK_TIMEOUT)
 }
 
 #[cfg(test)]
-pub(crate) fn start_attached(
+pub(crate) fn start_attached_timeout(
     inbound: impl IntoRawFd,
     outbound: impl IntoRawFd,
+    ack_timeout: Duration,
 ) -> Result<Supervisor, ReaderError> {
     let inbound = unsafe { File::from_raw_fd(inbound.into_raw_fd()) };
     let outbound = unsafe { File::from_raw_fd(outbound.into_raw_fd()) };
-    start(Some(inbound), outbound, None, None)
+    start(Some(inbound), outbound, None, None, ack_timeout)
 }
 
 struct Reap(Option<Child>);
@@ -96,6 +106,7 @@ fn start(
     outbound: File,
     child: Option<Child>,
     pid: Option<i32>,
+    ack_timeout: Duration,
 ) -> Result<Supervisor, ReaderError> {
     let mut reap = Reap(child);
     let (wake_read, wake_write) = io::pipe().map_err(|_| ReaderError::Spawn)?;
@@ -111,6 +122,12 @@ fn start(
         closed: AtomicBool::new(false),
         queue: Mutex::new(VecDeque::new()),
         wake: Mutex::new(wake_write),
+        progress: Mutex::new(Progress {
+            written: 0,
+            acked: 0,
+            closed: false,
+        }),
+        progress_cv: Condvar::new(),
     });
     let (done_tx, done_rx) = mpsc::channel();
     let io = Io {
@@ -124,6 +141,9 @@ fn start(
         child: reap.0.take(),
         dead: false,
         stop: false,
+        ack_timeout,
+        armed_seq: None,
+        ack_deadline: None,
     };
     let join = std::thread::Builder::new()
         .name("yy-native-reader".to_owned())
@@ -143,6 +163,36 @@ impl Supervisor {
         let (sender, receiver) = mpsc::channel();
         self.enqueue(Control::Publish(projection, sender))?;
         receiver.recv().unwrap_or(Err(ReaderError::Closed))
+    }
+
+    pub(crate) fn wait_acked(&self, count: u64, timeout: Duration) -> Result<(), ReaderError> {
+        let deadline = Instant::now() + timeout;
+        let mut progress = lock(&self.shared.progress);
+        loop {
+            if progress.acked >= count {
+                return Ok(());
+            }
+            if progress.closed {
+                return Err(ReaderError::Closed);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(ReaderError::AckTimeout);
+            }
+            let (guard, status) = self
+                .shared
+                .progress_cv
+                .wait_timeout(progress, deadline - now)
+                .unwrap_or_else(|poison| poison.into_inner());
+            progress = guard;
+            if status.timed_out() && progress.acked < count {
+                return Err(if progress.closed {
+                    ReaderError::Closed
+                } else {
+                    ReaderError::AckTimeout
+                });
+            }
+        }
     }
 
     pub(crate) fn shutdown(&self) {
@@ -198,6 +248,9 @@ struct Io {
     child: Option<Child>,
     dead: bool,
     stop: bool,
+    ack_timeout: Duration,
+    armed_seq: Option<u64>,
+    ack_deadline: Option<Instant>,
 }
 
 impl Drop for Io {
@@ -246,10 +299,7 @@ impl Io {
                 continue;
             }
             match control {
-                Control::Shutdown => {
-                    self.shutdown_child();
-                    return true;
-                }
+                Control::Shutdown => self.shutdown_child(),
                 Control::Publish(projection, reply) => self.publish(projection, reply),
             }
         }
@@ -281,6 +331,7 @@ impl Io {
                 }
             }
         }
+        self.after_session();
     }
 
     fn shutdown_child(&mut self) {
@@ -358,6 +409,7 @@ impl Io {
                 }
             };
             let effect = self.session.feed(&text);
+            self.after_session();
             for frame in effect.frames {
                 self.out_buf.extend(frame);
             }
@@ -433,7 +485,13 @@ impl Io {
         let wake_at = count;
         count += 1;
         let ready = loop {
-            let rc = unsafe { libc::poll(fds.as_mut_ptr(), count as libc::nfds_t, -1) };
+            let rc = unsafe {
+                libc::poll(
+                    fds.as_mut_ptr(),
+                    count as libc::nfds_t,
+                    self.poll_timeout_ms(),
+                )
+            };
             if rc < 0 {
                 let error = io::Error::last_os_error();
                 if error.kind() == io::ErrorKind::Interrupted {
@@ -450,6 +508,12 @@ impl Io {
             break rc;
         };
         if ready == 0 {
+            if self
+                .ack_deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+            {
+                self.fail("ack timeout");
+            }
             return Ready {
                 inbound: false,
                 outbound: false,
@@ -514,7 +578,53 @@ impl Io {
         self.outbound = None;
         self.out_buf.clear();
         self.line.clear();
+        self.armed_seq = None;
+        self.ack_deadline = None;
+        {
+            let mut progress = lock(&self.shared.progress);
+            progress.closed = true;
+            self.shared.progress_cv.notify_all();
+        }
         self.kill_child();
+    }
+
+    fn after_session(&mut self) {
+        self.note_ack_wait();
+        let (written, acked) = self.session.counts();
+        let mut progress = lock(&self.shared.progress);
+        if progress.written != written || progress.acked != acked {
+            progress.written = written;
+            progress.acked = acked;
+            self.shared.progress_cv.notify_all();
+        }
+    }
+
+    fn note_ack_wait(&mut self) {
+        match self.session.inflight_seq() {
+            Some(seq) if self.armed_seq != Some(seq) => {
+                self.armed_seq = Some(seq);
+                self.ack_deadline = Some(Instant::now() + self.ack_timeout);
+            }
+            Some(_) => {}
+            None => {
+                self.armed_seq = None;
+                self.ack_deadline = None;
+            }
+        }
+    }
+
+    fn poll_timeout_ms(&self) -> i32 {
+        let Some(deadline) = self.ack_deadline else {
+            return -1;
+        };
+        let millis = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis();
+        if millis > i32::MAX as u128 {
+            i32::MAX
+        } else {
+            millis as i32
+        }
     }
 
     fn kill_child(&mut self) {

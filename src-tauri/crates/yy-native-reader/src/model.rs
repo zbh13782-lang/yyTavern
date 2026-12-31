@@ -18,6 +18,8 @@ pub enum ReaderError {
     Spawn,
     #[error("native reader connection closed")]
     Closed,
+    #[error("snapshot was not acknowledged")]
+    AckTimeout,
     #[error("projection rejected: {0}")]
     Rejected(RejectReason),
 }

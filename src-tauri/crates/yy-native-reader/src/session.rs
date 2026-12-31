@@ -51,6 +51,8 @@ pub(crate) struct Session {
     ended: HashSet<String>,
     held: Option<Projection>,
     pending: Option<Projection>,
+    written: u64,
+    acked: u64,
 }
 
 impl Session {
@@ -63,7 +65,20 @@ impl Session {
             ended: HashSet::new(),
             held: None,
             pending: None,
+            written: 0,
+            acked: 0,
         }
+    }
+
+    pub(crate) fn inflight_seq(&self) -> Option<u64> {
+        match &self.phase {
+            Phase::Subscribed { live: Some(live) } => live.inflight,
+            _ => None,
+        }
+    }
+
+    pub(crate) fn counts(&self) -> (u64, u64) {
+        (self.written, self.acked)
     }
 
     pub(crate) fn accept(&mut self, projection: Option<Projection>) -> Result<Effect, ReaderError> {
@@ -72,7 +87,7 @@ impl Session {
         }
         let mut effect = Effect::ok();
         match projection {
-            None => self.leave(&mut effect),
+            None => self.end_subscription("changed", &mut effect),
             Some(projection) => self.project(projection, &mut effect),
         }
         Ok(effect)
@@ -92,7 +107,7 @@ impl Session {
 
     pub(crate) fn shutdown_end(&mut self) -> Option<Vec<u8>> {
         let mut effect = Effect::ok();
-        self.leave(&mut effect);
+        self.end_subscription("closed", &mut effect);
         effect.frames.pop()
     }
 
@@ -158,11 +173,11 @@ impl Session {
         }
     }
 
-    fn leave(&mut self, effect: &mut Effect) {
+    fn end_subscription(&mut self, reason: &str, effect: &mut Effect) {
         self.held = None;
         self.pending = None;
         if matches!(self.phase, Phase::Subscribed { live: Some(_) }) {
-            self.end("closed", effect);
+            self.end(reason, effect);
         }
     }
 
@@ -180,6 +195,7 @@ impl Session {
             effect.close = Some("illegal frame");
             return;
         }
+        self.acked += 1;
         if let Phase::Subscribed { live: Some(live) } = &mut self.phase {
             live.inflight = None;
         }
@@ -251,6 +267,7 @@ impl Session {
             return;
         }
         let bytes = frame::snapshot_frame(&handle, epoch, revision, seq, &projection);
+        self.written += 1;
         self.phase = Phase::Subscribed {
             live: Some(Live {
                 handle,

@@ -4,6 +4,8 @@ use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+#[cfg(unix)]
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -84,9 +86,14 @@ enum ReadLine {
 
 #[cfg(unix)]
 fn pair() -> (NativeReader, Peer) {
+    pair_with_timeout(crate::drive::ACK_TIMEOUT)
+}
+
+#[cfg(unix)]
+fn pair_with_timeout(ack_timeout: Duration) -> (NativeReader, Peer) {
     let (parent_read, child_write) = std::io::pipe().unwrap();
     let (child_read, parent_write) = std::io::pipe().unwrap();
-    let reader = crate::attach(parent_read, parent_write);
+    let reader = crate::attach_with_timeout(parent_read, parent_write, ack_timeout);
     (
         reader,
         Peer {
@@ -140,6 +147,16 @@ impl Peer {
                 panic!("expected eof, got {}", String::from_utf8_lossy(&bytes))
             }
             ReadLine::Idle => panic!("expected eof, timed out"),
+        }
+    }
+
+    fn drain_until_eof(&mut self) {
+        loop {
+            match self.read_line(2_000) {
+                ReadLine::Line(_) => {}
+                ReadLine::Eof => return,
+                ReadLine::Idle => panic!("expected eof, timed out"),
+            }
         }
     }
 
@@ -496,19 +513,32 @@ fn null_before_a_handle_writes_nothing() {
 
 #[cfg(unix)]
 #[test]
-fn null_after_a_handle_ends_closed() {
+fn null_ends_changed_and_does_not_replay() {
     let (reader, mut peer) = pair();
     handshake(&reader, &mut peer);
-    reader.publish(Some(character("在"))).unwrap();
+    reader.publish(Some(character("旧"))).unwrap();
     let snapshot = peer.frame();
+    reader.publish(Some(character("更新"))).unwrap();
     assert!(reader.publish(None).unwrap());
     let end = peer.frame();
     assert_eq!(end["type"], "end");
-    assert_eq!(end["reason"], "closed");
+    assert_eq!(end["reason"], "changed");
     assert_eq!(end["handle"], snapshot["handle"]);
     assert_eq!(end["epoch"], snapshot["epoch"]);
     assert_eq!(end["seq"], 2);
+    ack(&mut peer, &snapshot);
+    assert!(reader.publish(Some(character("探针"))).unwrap());
+    assert!(reader.publish(None).unwrap());
+    peer.send(r#"{"v":1,"type":"subscribe"}"#);
+    assert!(reader.publish(None).unwrap());
     peer.assert_idle();
+    assert!(reader.publish(Some(character("新的"))).unwrap());
+    let next = peer.frame();
+    assert_eq!(next["handle"], "h-2");
+    assert_eq!(next["seq"], 1);
+    assert_eq!(next["epoch"], snapshot["epoch"]);
+    assert_eq!(next["revision"], 2);
+    assert_eq!(next["rows"][1]["text"], "新的");
 }
 
 #[cfg(unix)]
@@ -584,6 +614,8 @@ fn cancel_ignores_a_late_ack_and_accepts_the_next_subscribe() {
         .to_string(),
     );
     peer.send(r#"{"v":1,"type":"subscribe"}"#);
+    assert!(reader.publish(None).unwrap());
+    peer.assert_idle();
     assert!(reader.publish(Some(character("新的"))).unwrap());
     let next = peer.frame();
     assert_eq!(next["handle"], "h-2");
@@ -695,4 +727,52 @@ fn reader_drop_does_not_stick() {
     let (reader, _peer) = pair();
     sender.send(reader).unwrap();
     drop(receiver.recv().unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn ack_timeout_closes_without_writing_end() {
+    let (reader, mut peer) = pair_with_timeout(Duration::ZERO);
+    handshake(&reader, &mut peer);
+    reader.publish(Some(character("超时"))).unwrap();
+    assert_eq!(peer.frame()["type"], "snapshot");
+    peer.assert_eof();
+    assert_eq!(
+        reader.publish(Some(character("之后"))).unwrap_err(),
+        ReaderError::Closed
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn shutdown_closes_when_the_pipe_is_full() {
+    let (reader, mut peer) = pair();
+    handshake(&reader, &mut peer);
+    let text = "x".repeat(512 * 1024);
+    reader
+        .publish(Some(projection(
+            "character",
+            "角色甲",
+            "聊天一",
+            1,
+            vec![row(0, "甲", &text, "user", false)],
+        )))
+        .unwrap();
+    reader.shutdown();
+    peer.drain_until_eof();
+}
+
+#[cfg(unix)]
+#[test]
+fn acknowledged_snapshot_wakes_the_waiter() {
+    let (reader, mut peer) = pair();
+    handshake(&reader, &mut peer);
+    reader.publish(Some(character("已确认"))).unwrap();
+    let snapshot = peer.frame();
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| reader.wait_for_acks(1, Duration::from_secs(2)));
+        ack(&mut peer, &snapshot);
+        waiting.join().unwrap().unwrap();
+    });
+    reader.wait_for_acks(1, Duration::from_secs(2)).unwrap();
 }
