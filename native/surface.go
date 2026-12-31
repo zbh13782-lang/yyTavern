@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"strings"
-	"unicode/utf8"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -11,7 +10,8 @@ import (
 )
 
 // 列表行挂载时会排版该行的全部文本。超长正文切成多行后，视口外的片段不参与排版。
-const surfacePartRunes = 8000
+// 上限按字节计。一个码位至少占一个字节，片内码位数不会超过字节数。
+const surfacePartBytes = 8000
 
 type surfacePart struct {
 	key     int
@@ -161,52 +161,152 @@ func surfaceBadge(role string) string {
 }
 
 func splitSurfaceText(text string) []string {
-	if len(text) <= surfacePartRunes {
+	if len(text) <= surfacePartBytes {
 		return []string{text}
 	}
-	parts := make([]string, 0, len(text)/surfacePartRunes+1)
-	start, line, runes := 0, 0, 0
-	fence := false
-	flush := func(end int) {
+	// 围栏标记含 ` 或 ~。没有这两个字节时，切点只取决于换行和字节数。
+	if strings.IndexByte(text, '`') < 0 && strings.IndexByte(text, '~') < 0 {
+		return splitSurfacePlain(text)
+	}
+	return splitSurfaceMarked(text)
+}
+
+func splitSurfacePlain(text string) []string {
+	n := len(text)
+	parts := make([]string, 0, n/surfacePartBytes+1)
+	start := 0
+	for start < n {
+		remain := n - start
+		if remain <= surfacePartBytes {
+			parts = append(parts, text[start:])
+			break
+		}
+		hard := surfacePartBytes * 2
+		limit := hard
+		if remain < limit {
+			limit = remain
+		}
+		window := text[start+surfacePartBytes : start+limit]
+		if rel := strings.IndexByte(window, '\n'); rel >= 0 {
+			end := start + surfacePartBytes + rel + 1
+			parts = append(parts, text[start:end])
+			start = end
+			continue
+		}
+		if limit < hard {
+			parts = append(parts, text[start:])
+			break
+		}
+		end := surfaceCut(text, start, hard)
 		if end <= start {
-			return
+			end = start + 1
 		}
 		parts = append(parts, text[start:end])
 		start = end
-		line = end
-		runes = 0
 	}
-	for i := 0; i < len(text); {
-		r, size := utf8.DecodeRuneInString(text[i:])
-		i += size
-		runes++
-		if r == '\n' {
-			if surfaceFenceLine(text[line : i-size]) {
-				fence = !fence
+	if len(parts) == 0 {
+		return []string{text}
+	}
+	return parts
+}
+
+func splitSurfaceMarked(text string) []string {
+	n := len(text)
+	parts := make([]string, 0, n/surfacePartBytes+1)
+	start := 0
+	fence := false
+	atLine := true
+	for i := 0; i < n; {
+		rel := strings.IndexByte(text[i:], '\n')
+		lineEnd, next := n, n
+		if rel >= 0 {
+			lineEnd = i + rel
+			next = lineEnd + 1
+		}
+		if cut, ok := surfaceHard(text, start, i, lineEnd, fence); ok {
+			parts = append(parts, text[start:cut])
+			start = cut
+			if cut == i {
+				continue
 			}
-			line = i
-			if !fence && runes >= surfacePartRunes {
-				flush(i)
-			}
+			i, atLine = cut, false
 			continue
 		}
-		if fence {
-			if runes >= surfacePartRunes*4 {
-				flush(i)
-			}
-			continue
+		if atLine && surfaceFenceLine(text[i:lineEnd]) {
+			fence = !fence
 		}
-		if runes >= surfacePartRunes*2 {
-			flush(i)
+		if rel < 0 {
+			break
 		}
+		if !fence && next-start >= surfacePartBytes {
+			parts = append(parts, text[start:next])
+			start = next
+		}
+		i = next
+		atLine = true
 	}
-	if start < len(text) {
+	if start < n {
 		parts = append(parts, text[start:])
 	}
 	if len(parts) == 0 {
 		return []string{text}
 	}
 	return parts
+}
+
+func surfaceHard(text string, start, i, lineEnd int, fence bool) (int, bool) {
+	limit := surfacePartBytes * 2
+	if fence {
+		limit = surfacePartBytes * 4
+	}
+	if i > start && start+limit <= i {
+		return i, true
+	}
+	if start+limit >= lineEnd {
+		return 0, false
+	}
+	end := surfaceCut(text, start, limit)
+	if end < i {
+		end = runeEnd(text, end)
+	}
+	if end <= start || end >= lineEnd {
+		return 0, false
+	}
+	return end, true
+}
+
+func surfaceCut(text string, start, budget int) int {
+	end := start + budget
+	if end >= len(text) {
+		return len(text)
+	}
+	for end > start && text[end]&0xC0 == 0x80 {
+		end--
+	}
+	if end == start {
+		return runeEnd(text, start)
+	}
+	return end
+}
+
+func runeEnd(text string, i int) int {
+	if i >= len(text) {
+		return len(text)
+	}
+	b := text[i]
+	size := 1
+	switch {
+	case b >= 0xF0 && b < 0xF8:
+		size = 4
+	case b >= 0xE0:
+		size = 3
+	case b >= 0xC0:
+		size = 2
+	}
+	if i+size > len(text) {
+		return i + 1
+	}
+	return i + size
 }
 
 func surfaceFenceLine(line string) bool {

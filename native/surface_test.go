@@ -157,6 +157,8 @@ func TestSurfaceTextParts(t *testing.T) {
 		strings.Repeat("字", 20000),
 		strings.Repeat("字🙂", 10000),
 		fence,
+		strings.Repeat("甲", 3000) + "`" + strings.Repeat("乙", 30000),
+		"```\n" + strings.Repeat("内\n", 20000) + "```\n尾",
 	}
 	for _, text := range cases {
 		parts := splitSurfaceText(text)
@@ -164,7 +166,7 @@ func TestSurfaceTextParts(t *testing.T) {
 			t.Fatalf("片段拼接长度 %d，原文 %d", len(strings.Join(parts, "")), len(text))
 		}
 		for _, part := range parts {
-			if !utf8.ValidString(part) || utf8.RuneCountInString(part) > surfacePartRunes*4 {
+			if !utf8.ValidString(part) || utf8.RuneCountInString(part) > surfacePartBytes*4 {
 				t.Fatalf("片段无效或超过上限 %d", utf8.RuneCountInString(part))
 			}
 		}
