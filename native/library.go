@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -32,12 +33,49 @@ type workspace struct {
 	refresh                *ui.Signal[int]
 }
 
+type catalogView struct {
+	items []conversation
+	err   error
+}
+
 func library(root, helper string) {
 	app := &workspace{root: root, helper: helper, drafts: make(map[string]*ui.Signal[string]), refresh: ui.NewSignal(0)}
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.DynamicOn(app.refresh.Get, func(int) {
-			load(func(context.Context) ([]conversation, error) { return catalog(app.root) }, app.showLibrary)
+			// load 在 error 上只显示文字。失败放进值里，才能在原 workspace 上画出重试。
+			load(func(context.Context) (catalogView, error) {
+				items, err := readSessionCatalog(app.root)
+				return catalogView{items: items, err: err}, nil
+			}, func(view catalogView) {
+				if view.err != nil {
+					app.showCatalogError(view.err)
+					return
+				}
+				app.showLibrary(view.items)
+			})
 		})
+	})
+}
+
+func readSessionCatalog(root string) ([]conversation, error) {
+	info, err := os.Stat(root)
+	if err != nil {
+		return nil, fmt.Errorf("读取会话目录失败：%w", err)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("读取会话目录失败：%s 不是目录", root)
+	}
+	items, err := catalog(root)
+	if err != nil {
+		return nil, fmt.Errorf("读取会话目录失败：%w", err)
+	}
+	return items, nil
+}
+
+func (app *workspace) showCatalogError(err error) {
+	ui.Column().Style(fill, s.Align(s.Center), s.Justify(s.Center), s.Gap(12), s.Padding(28)).Children(func() {
+		ui.Text(err.Error()).Selectable().Style(s.TextColor(s.Palette.TextMuted))
+		ui.Button("重试").OnClick(func() { app.refresh.Set(app.refresh.Peek() + 1) })
 	})
 }
 

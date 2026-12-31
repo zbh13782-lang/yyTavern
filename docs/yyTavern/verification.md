@@ -109,6 +109,39 @@ ok  	yytavern	2.517s
 
 ```
 
+## 会话目录重试
+
+### 决策
+
+`catalog` 对不存在的 `chats` 与 `group chats` 返回空列表。根目录不存在时两条路径都是 NotExist，结果仍是空列表，界面进入「没有找到会话」，侧栏保留「刷新会话」。`WalkDir` 或条目 `Info` 失败时 `catalog` 返回 error。`load` 遇到 error 只调用 `notice`，没有按钮；这次渲染会拆掉侧栏里的「刷新会话」。进程保持运行，目录恢复后没有入口再读。
+
+会话页在 `readSessionCatalog` 里先 `Stat` 根目录。`Stat` 失败，或目标不是目录时，返回带有「读取会话目录失败」的 error。根目录存在时再调用 `catalog`，并把 `WalkDir` 与 `Info` 的 error 用同一句包装。`library` 把结果放进 `catalogView`，交给 `load` 的 error 通道为 nil。`showCatalogError` 显示失败文字和「重试」。
+
+「重试」只把 `workspace.refresh` 加一。`workspace` 创建在 `DynamicOn` 外面，`drafts` 与 `previous` 留在该实例上。这次刷新不重建 `navigate`，不改 `page`、`resourcesReady`、`pluginsReady`。根目录存在且两个会话子目录都不存在时，仍显示原来的空列表和「刷新会话」。
+
+### 回归计划
+
+`TestLibraryCatalogRetry` 通过 `navigate` 打开三页。数据目录一开始不存在，应出现「重试」和「读取会话目录失败」，测试进程不退出。随后在该临时目录写入 `chats/青岚/沿河.jsonl`、两本世界书和一个扩展清单，点击「重试」后应读到这条会话。在草稿中输入「留着」，在资源页选中「乙书」，在插件页点击「打开原版扩展环境」。把 `chats` 改为模式 `000` 后点击「刷新会话」，应再次出现「重试」。`t.Cleanup` 会在删除临时目录前把模式改回 `0755`。恢复权限并再次点击「重试」后，草稿剪贴板仍为「留着」，资源详情仍为「乙书详情」，插件页的拒绝文案仍在。
+
+`TestLongSessionSearchWorst` 使用已有的 `writeLongChineseJSONL`。`readHistory` 返回 1245 条之后，对内存中的消息调用 `findMessages`。每种查询计 5 次，记录最大耗时。未出现的字符串会扫完每条正文。计时不含子进程读入、JSON 解码、列表布局和滚动。该耗时不作为帧率。
+
+### 结果
+
+在 `native` 目录执行 `gofmt -w library.go library_test.go`。`GOSUMDB=sum.golang.org go vet ./...` 无输出。`GOSUMDB=sum.golang.org go test -count=1 -timeout 180s ./...` 结果为 `ok yytavern 0.986s`。工具链为 `go1.27.3 darwin/arm64`。
+
+`TestLibraryCatalogRetry` 在 `go test -count=1 -timeout 180s -v -run 'TestLibraryCatalogRetry|TestLongSessionSearchWorst'` 中通过，耗时 0.05s。目录不存在时出现「重试」；写入真实临时文件并点击后读到会话；`chats` 模式 `000` 时再次出现「重试」；恢复 `0755` 后草稿仍为「留着」，资源详情仍为「乙书详情」，插件拒绝文案仍在。上面的全量 `go test` 也包含该测试。
+
+搜索测量来自上述 `-run` 命令里的 `TestLongSessionSearchWorst`。文件 61333818 字节，1245 条。`readHistory` 返回之后，每种查询调用 `findMessages` 5 次，下表取其中最大的一次。计时不含 `yy-history` 读入、JSON 解码、列表布局和滚动，也不换算成帧率。
+
+| 查询 | 命中 | 5 次中的最大耗时 |
+| --- | --- | --- |
+| 未出现的正文 | 0 | 24.823791ms |
+| 每条都含「河风穿过芦苇」 | 1245 | 87.917µs |
+| 只在末条的「第 1244 段」 | 1 | 12.382625ms |
+| 楼层 `#1244` | 1 | 417ns |
+
+最差是未出现的正文，24.823791ms。该查询会扫完每条 `Text`。
+
 ## 局限
 
 - 实机项只证明该 PID 在 3 秒内没有退出，以及 stderr 的内容。没有证明窗口像素、中文排版或滚动帧率。
