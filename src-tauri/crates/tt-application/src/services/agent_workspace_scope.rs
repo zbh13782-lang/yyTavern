@@ -69,29 +69,6 @@ fn path_matches_child(path: &str, root: &str) -> bool {
         && path.as_bytes().get(root.len()) == Some(&b'/')
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn workspace_path_is_under_any_root_matches_root_boundary() {
-        let roots = vec!["output".to_string()];
-
-        assert!(workspace_path_is_under_any_root(
-            &WorkspacePath::parse("output/main.md").unwrap(),
-            &roots
-        ));
-        assert!(workspace_path_is_under_any_root(
-            &WorkspacePath::parse("output").unwrap(),
-            &roots
-        ));
-        assert!(!workspace_path_is_under_any_root(
-            &WorkspacePath::parse("output_extra/main.md").unwrap(),
-            &roots
-        ));
-    }
-}
-
 #[derive(Debug)]
 pub(crate) struct WorkspaceAccessPolicy {
     pub(crate) visible_roots: Vec<String>,
@@ -408,5 +385,28 @@ fn view_directory() -> WorkspaceMetadata {
         bytes: 0,
         modified: None,
         created: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_path_is_under_any_root_matches_root_boundary() {
+        let roots = vec!["output".to_string()];
+
+        assert!(workspace_path_is_under_any_root(
+            &WorkspacePath::parse("output/main.md").unwrap(),
+            &roots
+        ));
+        assert!(workspace_path_is_under_any_root(
+            &WorkspacePath::parse("output").unwrap(),
+            &roots
+        ));
+        assert!(!workspace_path_is_under_any_root(
+            &WorkspacePath::parse("output_extra/main.md").unwrap(),
+            &roots
+        ));
     }
 }
