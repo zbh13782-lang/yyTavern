@@ -1,6 +1,6 @@
 # Windows 分发现状
 
-TauriTavern 的 Windows Stable Release 以 GitHub Release 为唯一安装包来源。WinGet
+本文记录 TauriTavern 宿主的 Windows 分发。Stable Release 以 GitHub Release 为唯一安装包来源，包属于上游 TauriTavern。yyTavern 原生界面的构建记录在 [yyTavern 文档](../yyTavern/README.md)。WinGet
 只发布指向该 Release 的元数据，不重新构建或托管二份安装包。
 
 ## WinGet 契约
