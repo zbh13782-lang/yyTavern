@@ -142,6 +142,65 @@ ok  	yytavern	2.517s
 
 最差是未出现的正文，24.823791ms。该查询会扫完每条 `Text`。
 
+## 长会话搜索
+
+### 决策
+
+未命中正文的最大耗时为 24.823791ms，调用点在提交处理函数里。这段时间占住当前这一帧。
+
+`#` 后为整数时，提交处理函数直接解析楼层。范围内用该下标滚动，范围外把状态写成「无结果」。这种查询不进入正文扫描，并作废尚未返回的正文扫描。
+
+每个阅读器启动一个 goroutine 扫描正文。提交、「上一个」和「下一个」只把查询字符串和世代号交给它。消息切片在 `readHistory` 之后不再改，worker 持有切片头，查询只传字符串头。一次只保留尚未开始的那次查询。同一查询已经有结果时，翻页在界面线程按原公式移动，不再扫描。结果未返回时，后续翻页按点击顺序排进这次结果，从 `pos=-1` 逐步套用原公式，不合并成一个净步长。
+
+查询变化、「最新」、楼层跳转和阅读器卸载会增加世代或取消 context。worker 每条消息前核对世代和 context，不符就停止。回到界面线程时再核对一次，不符就不改状态文字、高亮和滚动位置。
+
+短会话仍用同一套按钮、楼层跳转和草稿。40 条记录的正文结果在扫描结束后的帧写入。行渲染不改。
+
+### 回归
+
+`TestReaderSearchScroll` 继续使用 40 条临时 JSONL。楼层状态在提交当帧核对。正文的「1 / 40」和「无结果」用帧循环等待，不使用 sleep。查询变化后上一次状态立即消失，重建次数不变。切到「短会话」并抽干已请求的帧后，不出现「1 / 40」。草稿仍留在「沿河」。
+
+`TestSearchTextRejectsStale` 用两条内存消息：世代不一致或 context 已取消时不返回命中；当前世代返回「河风」的下标 0。`TestFindMessagesKeepsFloorAndText` 核对楼层、越界楼层，以及 `#` 后不是整数时仍走正文。
+
+`TestTextScanKeepsLatestJob` 在 worker 启动前提交两个查询，只保留后一个。`TestTextScanStopsWhenCancelled` 在已取消的 context 上提交查询，worker 退出且不提交结果。`TestNextMatchPosAppliesStepsInOrder` 核对先 `-1` 再 `+1` 与把两步合成 `0` 的落点不同。
+
+长记录不进入常规 `go test` 用例。`BenchmarkLongSearchOffThread` 复用 `writeLongChineseJSONL`。`readHistory` 返回 1245 条之后，对未出现的正文调用 `searchText`，`-benchtime=5x` 记录其中最大耗时，并另对 `findMessages` 记 5 次最大耗时。计时不含子进程读入、JSON 解码、列表布局和滚动。随后在已打开的阅读器里对同一查询按 Enter，记录这次 `Key` 的返回耗时，以及返回时「无结果」是否已经出现，再记到状态出现的耗时。
+
+### 结果
+
+在 `native` 目录执行 `gofmt -w reader.go reader_test.go search.go search_test.go`。`GOSUMDB=sum.golang.org go vet ./...` 无输出。`GOSUMDB=sum.golang.org go test -count=1 -timeout 180s ./...` 结果为 `ok yytavern 1.035s`。工具链为 `go1.27.3 darwin/arm64`。
+
+长记录测量命令：
+
+```bash
+GOSUMDB=sum.golang.org go test -bench BenchmarkLongSearchOffThread -benchtime=5x -run '^$' -count=1 -timeout 180s -v
+```
+
+```text
+goos: darwin
+goarch: arm64
+pkg: yytavern
+cpu: Apple M5
+BenchmarkLongSearchOffThread
+    search_test.go:127: env go=go1.27.3 darwin/arm64 cpu=10 file=61333818
+    search_test.go:145: searchText bytes=61333818 messages=1245 max=23.736167ms n=1
+    search_test.go:160: findMessages bytes=61333818 messages=1245 rounds=5 max=23.904708ms
+    search_test.go:191: submitFrame=14.084µs resultVisibleAtEnter=false untilStatus=25.103584ms tail=true head=false
+    search_test.go:127: env go=go1.27.3 darwin/arm64 cpu=10 file=61333818
+    search_test.go:145: searchText bytes=61333818 messages=1245 max=24.999875ms n=5
+    search_test.go:160: findMessages bytes=61333818 messages=1245 rounds=5 max=24.246167ms
+    search_test.go:191: submitFrame=10.25µs resultVisibleAtEnter=false untilStatus=24.387417ms tail=true head=false
+BenchmarkLongSearchOffThread-10    	       5	  23629383 ns/op	        25.00 ms/miss-max
+PASS
+ok  	yytavern	1.413s
+```
+
+计次运行是 `n=5` 的那一组。`searchText` 5 次的最大耗时是 24.999875ms，`ns/op` 为 23629383，合平均 23.629383ms。同一次运行在计时结束后对 `findMessages` 再测 5 次，最大 24.246167ms。先前在界面线程测得的 `findMessages` 最大是 24.823791ms。两次都是 1245 条、文件 61333818 字节、未出现的正文、5 次取最大，不含 `yy-history` 读入、JSON 解码、列表布局和滚动，也不换算成帧率。
+
+已打开阅读器后，计次运行里 Enter 的 `Key` 返回耗时 10.25µs，返回时「无结果」尚未出现。该状态在 Enter 之后 24.387417ms 出现。此时末条 `#1244` 仍在，`#0` 不在。扫描仍约 25ms，耗时留在 worker，提交处理函数不再等待它。
+
+函数开头的 `n=1` 是探测运行。那一次 `searchText` 最大 23.736167ms，`findMessages` 最大 23.904708ms，Enter 返回 14.084µs，状态出现于 25.103584ms。上面的对照使用计次运行。
+
 ## 局限
 
 - 实机项只证明该 PID 在 3 秒内没有退出，以及 stderr 的内容。没有证明窗口像素、中文排版或滚动帧率。

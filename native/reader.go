@@ -1,32 +1,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
-	"strconv"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 )
-
-func findMessages(messages []message, q string) []int {
-	if suffix, ok := strings.CutPrefix(q, "#"); ok {
-		if n, err := strconv.Atoi(suffix); err == nil {
-			if n >= 0 && n < len(messages) {
-				return []int{n}
-			}
-			return []int{}
-		}
-	}
-	indices := make([]int, 0)
-	for i, m := range messages {
-		if strings.Contains(m.Text, q) {
-			indices = append(indices, i)
-		}
-	}
-	return indices
-}
 
 func reader(messages []message, draft *ui.Signal[string]) {
 	if len(messages) == 0 {
@@ -41,33 +23,96 @@ func reader(messages []message, draft *ui.Signal[string]) {
 		PreserveLineBreaks: true,
 		Reveal:             &markdown.Reveal{Unit: markdown.AtOnce},
 	}
-	var matches []int
-	pos := -1
+	scan := newTextScan(messages)
+	ctx, cancel := context.WithCancel(context.Background())
+	ui.OnCleanup(cancel)
+	host := ui.Current()
+	var (
+		searchGen int
+		matches   []int
+		pos       = -1
+		inflight  bool
+		steps     []int
+	)
+	bump := func() {
+		searchGen++
+		scan.setGen(searchGen)
+	}
+	move := func(step int) {
+		n := len(matches)
+		if n == 0 {
+			return
+		}
+		pos = nextMatchPos(pos, step, n)
+		focus.Set(matches[pos])
+		status.Set(fmt.Sprintf("%d / %d", pos+1, n))
+		list.ScrollTo(matches[pos], s.Start)
+	}
 	reset := func() {
+		bump()
 		matches = nil
 		pos = -1
+		inflight = false
+		steps = nil
 		status.Set("")
 		focus.Set(-1)
 	}
+	// 回到界面线程后世代或 context 不符时，不改当前选择和滚动。
+	apply := func(gen int, hits []int) {
+		host.Post(func() {
+			if ctx.Err() != nil || gen != searchGen {
+				return
+			}
+			inflight = false
+			if hits == nil {
+				hits = []int{}
+			}
+			matches = hits
+			pos = -1
+			pending := steps
+			steps = nil
+			if len(hits) == 0 {
+				status.Set("无结果")
+				return
+			}
+			for _, step := range pending {
+				move(step)
+			}
+		})
+	}
+	go scan.loop(ctx, apply)
 	search := func(step int) {
 		q := strings.TrimSpace(query.Peek())
 		if q == "" {
 			return
 		}
-		if matches == nil {
-			matches = findMessages(messages, q)
-		}
-		if len(matches) == 0 {
-			status.Set("无结果")
+		if index, ok := floorQuery(q, len(messages)); ok {
+			bump()
+			inflight = false
+			steps = nil
+			pos = -1
+			if index < 0 {
+				matches = []int{}
+				status.Set("无结果")
+				focus.Set(-1)
+				return
+			}
+			matches = []int{index}
+			move(step)
 			return
 		}
-		if pos < 0 && step < 0 {
-			pos = 0
+		if matches != nil && !inflight {
+			move(step)
+			return
 		}
-		pos = (pos + step + len(matches)) % len(matches)
-		focus.Set(matches[pos])
-		status.Set(fmt.Sprintf("%d / %d", pos+1, len(matches)))
-		list.ScrollTo(matches[pos], s.Start)
+		if inflight {
+			steps = append(steps, step)
+			return
+		}
+		bump()
+		inflight = true
+		steps = []int{step}
+		scan.submit(searchGen, q)
 	}
 	// Effect 的跟踪阶段不能写 signal。Watch 只在 apply 里清状态。
 	ui.Watch(query.Get, func(string, string) { reset() })

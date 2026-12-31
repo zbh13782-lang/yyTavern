@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -80,9 +81,7 @@ func TestReaderSearchScroll(t *testing.T) {
 		t.Fatal("替换查询后仍保留楼层状态")
 	}
 	w.Key(0, ui.KeyEnter)
-	if !w.HasExactText("1 / 40") {
-		t.Fatalf("正文搜索状态 %v", w.Texts())
-	}
+	waitFor(t, w, "1 / 40")
 	click("下一个")
 	if !w.HasExactText("2 / 40") {
 		t.Fatalf("下一条状态 %v", w.Texts())
@@ -94,10 +93,11 @@ func TestReaderSearchScroll(t *testing.T) {
 	click("搜索消息")
 	w.Key(ui.Cmd, ui.KeyA)
 	w.Type("外")
-	w.Key(0, ui.KeyEnter)
-	if !w.HasExactText("无结果") {
-		t.Fatalf("未命中状态 %v", w.Texts())
+	if w.HasExactText("1 / 40") {
+		t.Fatal("替换查询后仍保留正文状态")
 	}
+	w.Key(0, ui.KeyEnter)
+	waitFor(t, w, "无结果")
 	click("最新")
 	if w.HasExactText("无结果") || !w.HasExactText("#39") {
 		t.Fatalf("清除后状态 %t，末条 %t", w.HasExactText("无结果"), w.HasExactText("#39"))
@@ -121,6 +121,16 @@ func TestReaderSearchScroll(t *testing.T) {
 	w.Type("留着")
 	click("短会话")
 	waitFor(t, w, "1 条消息")
+	for range 20 {
+		if w.FrameRequested() {
+			w.Frame()
+		} else {
+			runtime.Gosched()
+		}
+	}
+	if w.HasExactText("1 / 40") {
+		t.Fatal("切换会话后仍显示上一次正文搜索")
+	}
 	if w.HasExactText("留着") {
 		t.Fatal("切换会话后草稿混入其他会话")
 	}
