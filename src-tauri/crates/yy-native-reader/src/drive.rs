@@ -20,7 +20,7 @@ pub(crate) struct Supervisor {
     shared: Arc<Shared>,
     stopped: AtomicBool,
     done: Mutex<Receiver<()>>,
-    pid: Option<i32>,
+    child: Arc<Mutex<Option<Child>>>,
     _join: Option<JoinHandle<()>>,
 }
 
@@ -69,14 +69,44 @@ pub(crate) fn spawn_sibling() -> Result<Supervisor, ReaderError> {
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
     let child = command.spawn().map_err(|_| ReaderError::Spawn)?;
+    start_with_child(child, ACK_TIMEOUT)
+}
+
+fn start_with_child(child: Child, ack_timeout: Duration) -> Result<Supervisor, ReaderError> {
     let mut reap = Reap(Some(child));
     let child = reap.0.as_mut().ok_or(ReaderError::Spawn)?;
     let stdout = child.stdout.take().ok_or(ReaderError::Spawn)?;
     let stdin = child.stdin.take().ok_or(ReaderError::Spawn)?;
     let inbound = unsafe { File::from_raw_fd(stdout.into_raw_fd()) };
     let outbound = unsafe { File::from_raw_fd(stdin.into_raw_fd()) };
-    let pid = i32::try_from(child.id()).ok().filter(|pid| *pid > 0);
-    start(Some(inbound), outbound, reap.0.take(), pid, ACK_TIMEOUT)
+    start(Some(inbound), outbound, reap.0.take(), ack_timeout)
+}
+
+#[cfg(test)]
+pub(crate) fn supervise_program(
+    program: &Path,
+    args: &[&str],
+) -> Result<(Supervisor, u32), ReaderError> {
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let child = command.spawn().map_err(|_| ReaderError::Spawn)?;
+    let pid = child.id();
+    let supervisor = start_with_child(child, ACK_TIMEOUT)?;
+    Ok((supervisor, pid))
+}
+
+#[cfg(test)]
+pub(crate) fn child_slot(child: Child) -> Mutex<Option<Child>> {
+    Mutex::new(Some(child))
+}
+
+#[cfg(test)]
+pub(crate) fn reap_slot(slot: &Mutex<Option<Child>>) {
+    reap(slot);
 }
 
 #[cfg(test)]
@@ -87,28 +117,42 @@ pub(crate) fn start_attached_timeout(
 ) -> Result<Supervisor, ReaderError> {
     let inbound = unsafe { File::from_raw_fd(inbound.into_raw_fd()) };
     let outbound = unsafe { File::from_raw_fd(outbound.into_raw_fd()) };
-    start(Some(inbound), outbound, None, None, ack_timeout)
+    start(Some(inbound), outbound, None, ack_timeout)
 }
 
 struct Reap(Option<Child>);
 
 impl Drop for Reap {
     fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+        if let Some(child) = self.0.take() {
+            finish_child(child);
         }
     }
+}
+
+fn finish_child(mut child: Child) {
+    // id 为 0 时 kill 会发给整个进程组。
+    if child.id() > 0 {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+}
+
+fn reap(slot: &Mutex<Option<Child>>) {
+    // 先取走 Child。另一侧看到空槽就返回，不再对已经 wait 过的 pid 发信号。
+    let Some(child) = lock(slot).take() else {
+        return;
+    };
+    finish_child(child);
 }
 
 fn start(
     inbound: Option<File>,
     outbound: File,
     child: Option<Child>,
-    pid: Option<i32>,
     ack_timeout: Duration,
 ) -> Result<Supervisor, ReaderError> {
-    let mut reap = Reap(child);
+    let mut guard = Reap(child);
     let (wake_read, wake_write) = io::pipe().map_err(|_| ReaderError::Spawn)?;
     let wake_read = unsafe { File::from_raw_fd(wake_read.into_raw_fd()) };
     let wake_write = unsafe { File::from_raw_fd(wake_write.into_raw_fd()) };
@@ -130,6 +174,7 @@ fn start(
         progress_cv: Condvar::new(),
     });
     let (done_tx, done_rx) = mpsc::channel();
+    let slot = Arc::new(Mutex::new(guard.0.take()));
     let io = Io {
         inbound,
         outbound: Some(outbound),
@@ -138,22 +183,28 @@ fn start(
         line: Vec::new(),
         session: Session::new(),
         shared: Arc::clone(&shared),
-        child: reap.0.take(),
+        child: Arc::clone(&slot),
         dead: false,
         stop: false,
         ack_timeout,
         armed_seq: None,
         ack_deadline: None,
     };
-    let join = std::thread::Builder::new()
+    let join = match std::thread::Builder::new()
         .name("yy-native-reader".to_owned())
         .spawn(move || thread_main(io, done_tx))
-        .map_err(|_| ReaderError::Spawn)?;
+    {
+        Ok(join) => join,
+        Err(_) => {
+            reap(&slot);
+            return Err(ReaderError::Spawn);
+        }
+    };
     Ok(Supervisor {
         shared,
         stopped: AtomicBool::new(false),
         done: Mutex::new(done_rx),
-        pid,
+        child: slot,
         _join: Some(join),
     })
 }
@@ -202,11 +253,7 @@ impl Supervisor {
         let _ = &self._join;
         let _ = self.enqueue(Control::Shutdown);
         let _ = lock(&self.done).recv_timeout(WAKE_TIMEOUT);
-        if let Some(pid) = self.pid {
-            unsafe {
-                libc::kill(pid, libc::SIGKILL);
-            }
-        }
+        reap(&self.child);
     }
 
     fn enqueue(&self, control: Control) -> Result<(), ReaderError> {
@@ -245,7 +292,7 @@ struct Io {
     line: Vec<u8>,
     session: Session,
     shared: Arc<Shared>,
-    child: Option<Child>,
+    child: Arc<Mutex<Option<Child>>>,
     dead: bool,
     stop: bool,
     ack_timeout: Duration,
@@ -628,10 +675,7 @@ impl Io {
     }
 
     fn kill_child(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        reap(&self.child);
     }
 }
 

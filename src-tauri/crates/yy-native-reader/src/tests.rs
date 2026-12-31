@@ -776,3 +776,80 @@ fn acknowledged_snapshot_wakes_the_waiter() {
     });
     reader.wait_for_acks(1, Duration::from_secs(2)).unwrap();
 }
+
+#[cfg(unix)]
+fn process_probe(pid: u32) -> Result<(), i32> {
+    let pid = i32::try_from(pid).expect("pid fits in i32");
+    assert!(pid > 0);
+    let rc = unsafe { libc::kill(pid, 0) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(-1))
+    }
+}
+
+#[cfg(unix)]
+struct StopSupervisor(crate::drive::Supervisor);
+
+#[cfg(unix)]
+impl Drop for StopSupervisor {
+    fn drop(&mut self) {
+        self.0.shutdown();
+    }
+}
+
+#[cfg(unix)]
+struct StopChild(Option<std::process::Child>);
+
+#[cfg(unix)]
+impl Drop for StopChild {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            if child.id() > 0 {
+                let _ = child.kill();
+            }
+            let _ = child.wait();
+        }
+    }
+}
+
+#[cfg(unix)]
+fn idle_sleep() -> std::process::Child {
+    std::process::Command::new("/bin/sleep")
+        .arg("30")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("sleep")
+}
+
+#[cfg(unix)]
+#[test]
+fn shutdown_waits_for_the_child() {
+    let (supervisor, pid) =
+        crate::drive::supervise_program(Path::new("/bin/sleep"), &["30"]).unwrap();
+    let supervisor = StopSupervisor(supervisor);
+    assert!(process_probe(pid).is_ok());
+    supervisor.0.shutdown();
+    assert_eq!(process_probe(pid), Err(libc::ESRCH));
+    let other = StopChild(Some(idle_sleep()));
+    let other_pid = other.0.as_ref().unwrap().id();
+    supervisor.0.shutdown();
+    assert!(process_probe(other_pid).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn second_reap_does_not_signal_a_later_process() {
+    let first = idle_sleep();
+    let first_pid = first.id();
+    let slot = crate::drive::child_slot(first);
+    crate::drive::reap_slot(&slot);
+    assert_eq!(process_probe(first_pid), Err(libc::ESRCH));
+    let second = StopChild(Some(idle_sleep()));
+    let second_pid = second.0.as_ref().unwrap().id();
+    crate::drive::reap_slot(&slot);
+    assert!(process_probe(second_pid).is_ok());
+}
