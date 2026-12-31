@@ -250,7 +250,7 @@ Android WebView 可能暴露 `navigator.clipboard.writeText()`，却在调用时
 
 - `src-tauri/crates/tauritavern/gen/android/.../generated/*` 是由 Cargo.lock 锁定的 Tauri/Wry 构建脚本重建的派生物，不纳入版本控制，也不承载本地语义。
 - UI 分层判断与关闭动作只写在 JS；Kotlin 不写 DOM/UI 规则，只做拦截/转发/退出决策。
-- 若未来新增/变更 UI 层级，只在 `back-navigation.js` 增加一个分支即可；更详细设计见 `docs/AndroidBackNavigation.md`。
+- 若未来新增/变更 UI 层级，只在 `back-navigation.js` 增加一个分支即可。返回键的分层关闭方式见本节。
 
 ---
 
