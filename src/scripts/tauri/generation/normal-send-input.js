@@ -224,3 +224,72 @@ export function normalSendHasPendingComposerFile(attachPendingFiles) {
     }
     return fileInput.files.length > 0;
 }
+
+const acceptanceWatchers = new WeakMap();
+const generationEpochs = new WeakMap();
+let generationEpoch = 0;
+
+/**
+ * Each GenerateInternal entry, including webpage and quiet calls, starts a new epoch.
+ * stopGeneration aborts the shared controller, so a captured send may be stopped only while its epoch is still current.
+ * @returns {number}
+ */
+export function advanceGenerationEpoch() {
+    if (generationEpoch >= Number.MAX_SAFE_INTEGER) {
+        throw new Error('generation epoch exhausted');
+    }
+    generationEpoch += 1;
+    return generationEpoch;
+}
+
+/**
+ * @returns {number}
+ */
+export function currentGenerationEpoch() {
+    return generationEpoch;
+}
+
+/**
+ * @param {ProvidedNormalSend} provided
+ * @param {number} epoch
+ */
+export function recordProvidedGenerationEpoch(provided, epoch) {
+    generationEpochs.set(provided, epoch);
+}
+
+/**
+ * @param {ProvidedNormalSend} provided
+ * @returns {number|null}
+ */
+export function providedGenerationEpoch(provided) {
+    return generationEpochs.has(provided) ? generationEpochs.get(provided) : null;
+}
+
+/**
+ * @param {ProvidedNormalSend} provided
+ * @param {(message: unknown) => void} notify
+ */
+export function watchProvidedSendAcceptance(provided, notify) {
+    if (typeof notify !== 'function') {
+        throw new TypeError('provided send acceptance notify must be a function');
+    }
+    if (acceptanceWatchers.has(provided)) {
+        throw new Error('provided send acceptance is already watched');
+    }
+    acceptanceWatchers.set(provided, notify);
+}
+
+/**
+ * Called only for the provided send whose sendMessageAsUser has emitted message_sent.
+ * A webpage send has no watcher and does not notify a captured send.
+ * @param {ProvidedNormalSend} provided
+ * @param {unknown} message
+ */
+export function noteProvidedSendAccepted(provided, message) {
+    const notify = acceptanceWatchers.get(provided);
+    if (typeof notify !== 'function') {
+        return;
+    }
+    acceptanceWatchers.delete(provided);
+    notify(message);
+}

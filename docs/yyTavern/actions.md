@@ -20,7 +20,7 @@ v1 的 `startYyNativeReader` 只调用 `yy_native_reader_enabled` 与 `yy_publis
 
 | 状态 | 归属 | 规则 |
 | --- | --- | --- |
-| 在途 `actionId` | 动作模块 | 同一 `actionId` 还在执行时，不第二次调用 `Generate`、抽屉或 `stopGeneration`，不写第二张回执 |
+| 在途 `actionId` | 动作模块 | 同一 `actionId` 还在执行时，不第二次调用 `Generate`、抽屉或 `stopGeneration`。`run` 返回 `{ actionId, suppressed: true }`，没有 `status`。宿主不把这一返回写成结果帧 |
 | 已完成 `actionId` | 动作模块 | 再次送到时不执行，把原回执再给出。原回执不含 `text` |
 | `generation` | 动作模块 | 校验通过、即将调用 `Generate` 时分配的正安全整数，从 1 起。只出现在 `accepted` 的 `send` 回执里。该次发送最终被拒绝时，号码不出现在回执，计数仍消耗 |
 | `epoch` | `normal-send-input.js` | `GenerateInternal` 每次经过 `abortController` 赋值点都 `advanceGenerationEpoch()`。存在已捕获发送时，把这一代次记在该对象上。网页后续 `Generate`、quiet、工具递归同样推进。超出安全整数时抛错，不回绕 |
@@ -30,7 +30,7 @@ v1 的 `startYyNativeReader` 只调用 `yy_native_reader_enabled` 与 `yy_publis
 
 ## 3. 回执
 
-回执字段只有 `actionId`、`status`，以及 `rejected` 时的 `reason`、`send` 被接受时的 `generation`。没有 `text`。
+回执含 `actionId` 与 `status`。`rejected` 另有 `reason`。`send` 被接受时另有 `generation`。`stop` 在 `generation` 已是正安全整数时，`accepted` 与 `rejected` 都带回该数，供父进程填写结果帧。回执没有 `text`。
 
 `status` 只为 `accepted` 或 `rejected`。`reason` 只为 `identity`、`command`、`generation`、`unavailable`。页面不写 `duplicate`：同号去重在父进程；页面把重复的 `actionId` 当成上一节的在途静默或原回执重放。
 

@@ -407,11 +407,14 @@ import { createGenerationIdleGate } from './scripts/util/generation-idle-gate.js
 import { shouldEmitCharacterMessageEvents, shouldUnblockGenerationAfterUnhandledError } from './scripts/util/generation-lifecycle.js';
 import {
     ChatChangedBeforeSendError,
+    advanceGenerationEpoch,
     assertProvidedNormalSendApplicable,
     assertProvidedSendStillCurrent,
     isChatInputSlashCommand,
     normalSendHasPendingComposerFile,
+    noteProvidedSendAccepted,
     readNormalSendInput,
+    recordProvidedGenerationEpoch,
     resolveNormalSendCommandInput,
     resolveNormalSendUserText,
 } from './scripts/tauri/generation/normal-send-input.js';
@@ -5389,6 +5392,12 @@ async function GenerateInternal(type, options = {}, dryRun = false) {
     // Occurs every time, even if the generation is aborted due to slash commands execution
     await eventSource.emit(event_types.GENERATION_STARTED, type, { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage }, dryRun);
 
+    // stopGeneration aborts the shared controller. A captured stop is valid only while this epoch is still current.
+    const generationEpoch = advanceGenerationEpoch();
+    if (providedSend) {
+        recordProvidedGenerationEpoch(providedSend, generationEpoch);
+    }
+
     // Don't recreate abort controller if signal is passed
     if (!(abortController && signal)) {
         abortController = new AbortController();
@@ -5575,7 +5584,11 @@ async function GenerateInternal(type, options = {}, dryRun = false) {
         if (messageBias && !removeMacros(textareaText)) {
             sendSystemMessage(system_message_types.GENERIC, ' ', { bias: messageBias });
         } else {
-            await sendMessageAsUserAtProviderBarrier(textareaText, messageBias, attachPendingFiles);
+            const sentMessage = await sendMessageAsUserAtProviderBarrier(textareaText, messageBias, attachPendingFiles);
+            // message_sent for this provided send has already been emitted. The send_if_empty branch does not notify.
+            if (providedSend) {
+                noteProvidedSendAccepted(providedSend, sentMessage);
+            }
         }
     } else if (textareaText == '' && !automatic_trigger && !dryRun && [undefined, 'normal'].includes(type) && main_api == 'openai' && oai_settings.send_if_empty.trim().length > 0 && !depth) {
         // Use send_if_empty if set and the user message is empty. Only when sending messages normally

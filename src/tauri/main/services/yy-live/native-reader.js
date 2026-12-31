@@ -248,32 +248,54 @@ function sameTarget(left, right) {
     return left.kind === right.kind && left.id === right.id && left.chatId === right.chatId;
 }
 
-export async function openCurrentExtensionsDrawer(target, {
-    readSession = readLiveSession,
-    document = globalThis.document,
-} = {}) {
+function chatFailure(message, code, cause) {
+    const error = cause === undefined ? new Error(message) : new Error(message, { cause });
+    error.code = code;
+    return error;
+}
+
+export async function requireCurrentChat(target, { readSession = readLiveSession } = {}) {
     const expected = requestedTarget(target);
     if (!expected) {
-        throw new Error('扩展抽屉目标无效');
+        throw chatFailure('扩展抽屉目标无效', 'invalid-target');
     }
     let state;
     try {
         state = await readSession();
     } catch (error) {
-        throw new Error('无法读取当前会话', { cause: error });
+        throw chatFailure('无法读取当前会话', 'unreadable', error);
     }
     if (state == null || typeof state !== 'object') {
-        throw new Error('当前没有会话');
+        throw chatFailure('当前没有会话', 'absent');
     }
     const current = sessionFromState(state).target;
     if (!current || !sameTarget(current, expected)) {
-        throw new Error('当前聊天已经不是该目标');
+        throw chatFailure('当前聊天已经不是该目标', 'mismatch');
+    }
+    return {
+        target: current,
+        sendIdentity: {
+            groupId: current.kind === 'group' ? current.id : null,
+            characterId: current.kind === 'group' ? null : (state.thisChid ?? null),
+            chatId: current.chatId,
+        },
+    };
+}
+
+export async function openCurrentExtensionsDrawer(target, {
+    readSession = readLiveSession,
+    document = globalThis.document,
+    open = true,
+} = {}) {
+    await requireCurrentChat(target, { readSession });
+    if (!open) {
+        return;
     }
     const opener = typeof document?.querySelector === 'function'
         ? document.querySelector(EXTENSIONS_OPENER)
         : null;
     if (!opener || typeof opener.click !== 'function') {
-        throw new Error('找不到扩展抽屉开关');
+        throw chatFailure('找不到扩展抽屉开关', 'missing-opener');
     }
     opener.click();
 }
