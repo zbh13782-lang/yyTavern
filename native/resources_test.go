@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"image"
@@ -30,6 +32,15 @@ func writeTempFile(t *testing.T, root, rel string, data []byte) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func presetParam(params []kvPair, key string) (string, bool) {
+	for _, item := range params {
+		if item.Key == key {
+			return item.Value, true
+		}
+	}
+	return "", false
 }
 
 func makeBasePNG(t *testing.T) []byte {
@@ -173,6 +184,9 @@ func TestResourcesCatalogAndDecode(t *testing.T) {
 		"temperature": 0.85,
 		"top_p": 0.95,
 		"stream_openai": true,
+		"wrap_in_quotes": false,
+		"names_behavior": 0,
+		"max_context_unlocked": true,
 		"api_key": "test-only-api-key-value",
 		"proxy_password": "test-only-proxy-password",
 		"reverse_proxy": "https://secret-proxy.example/v1",
@@ -196,6 +210,28 @@ func TestResourcesCatalogAndDecode(t *testing.T) {
 	if preset.Model != "claude-sonnet-5" || len(preset.Prompts) != 2 || preset.Prompts[0].ID != "chatHistory" || preset.Prompts[1].Enabled {
 		t.Fatalf("预设白名单解析异常：%+v", preset)
 	}
+	for _, want := range []kvPair{{"引号包裹", "关闭"}, {"名称行为", "0"}, {"解锁上下文", "开启"}} {
+		if got, ok := presetParam(preset.Params, want.Key); !ok || got != want.Value {
+			t.Fatalf("预设参数 %s = %q, %v，期望 %q；全部参数 %+v", want.Key, got, ok, want.Value, preset.Params)
+		}
+	}
+	absentPath := writeTempFile(t, root, "OpenAI Settings/缺省字段.json", []byte(`{
+		"chat_completion_source": "openai",
+		"openai_model": "gpt-test",
+		"stream_openai": false
+	}`))
+	absent, err := readOpenAIPreset(absentPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := presetParam(absent.Params, "流式输出"); !ok || got != "关闭" {
+		t.Fatalf("缺省预设的流式输出 = %q, %v", got, ok)
+	}
+	for _, key := range []string{"引号包裹", "名称行为", "解锁上下文"} {
+		if _, ok := presetParam(absent.Params, key); ok {
+			t.Fatalf("缺省字段 %s 仍进入参数：%+v", key, absent.Params)
+		}
+	}
 	serialized := fmt.Sprintf("%+v", preset)
 	for _, forbidden := range []string{"test-only-api-key-value", "test-only-proxy-password", "secret-proxy.example", "private-endpoint.example", "test-only-header-value", "secret_flag", "alert('xss')"} {
 		if strings.Contains(serialized, forbidden) {
@@ -210,7 +246,7 @@ func TestResourcesCatalogAndDecode(t *testing.T) {
 	v3PNG := injectChunksBeforeIEND(t, base, makeZTxtChunk(t, "ccv3", base64.StdEncoding.EncodeToString([]byte(v3JSON))), v2Broken)
 	v3Path := writeTempFile(t, root, "characters/星野铃.png", v3PNG)
 
-	card, err := readCharacterCard(v3Path)
+	card, err := readCharacterCard(context.Background(), v3Path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,20 +257,111 @@ func TestResourcesCatalogAndDecode(t *testing.T) {
 	itxtJSON := `{"spec":"chara_card_v2","spec_version":"2.0","name":"旧版角色","description":"顶层字段回退"}`
 	itxtPNG := injectChunksBeforeIEND(t, base, makeITxtChunk("chara", base64.StdEncoding.EncodeToString([]byte(itxtJSON))))
 	itxtPath := writeTempFile(t, root, "characters/旧版角色.png", itxtPNG)
-	card2, err := readCharacterCard(itxtPath)
+	card2, err := readCharacterCard(context.Background(), itxtPath)
 	if err != nil || card2.Name != "旧版角色" || len(card2.Sections) != 1 {
 		t.Fatalf("iTXt 角色卡解析异常：%+v, %v", card2, err)
 	}
 
 	plainPath := writeTempFile(t, root, "characters/无元数据.png", base)
-	if _, err := readCharacterCard(plainPath); err == nil {
+	if _, err := readCharacterCard(context.Background(), plainPath); err == nil {
 		t.Fatal("缺少角色元数据的 PNG 应当报错")
 	}
 
 	truncated := append(append([]byte{}, pngSignature[:]...), 0, 0, 0, 20, 'I', 'D', 'A', 'T', 1, 2)
 	truncPath := writeTempFile(t, root, "characters/截断.png", truncated)
-	if _, err := readCharacterCard(truncPath); err == nil {
+	if _, err := readCharacterCard(context.Background(), truncPath); err == nil {
 		t.Fatal("截断的 PNG 应当报错")
+	}
+}
+
+func makeCompressedITxtChunk(t *testing.T, keyword, value string) []byte {
+	t.Helper()
+	var compressed bytes.Buffer
+	zw := zlib.NewWriter(&compressed)
+	if _, err := zw.Write([]byte(value)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var data bytes.Buffer
+	data.WriteString(keyword)
+	data.WriteByte(0)
+	data.WriteByte(1)
+	data.WriteByte(0)
+	data.WriteByte(0)
+	data.WriteByte(0)
+	data.Write(compressed.Bytes())
+	return makePNGChunk("iTXt", data.Bytes())
+}
+
+func makeWideCharacterPNG(t *testing.T, meta string) []byte {
+	t.Helper()
+	ihdr := make([]byte, 13)
+	binary.BigEndian.PutUint32(ihdr[0:4], uint32(maxThumbnailSide+1))
+	binary.BigEndian.PutUint32(ihdr[4:8], 1)
+	ihdr[8] = 8
+	ihdr[9] = 6
+	var buf bytes.Buffer
+	buf.Write(pngSignature[:])
+	buf.Write(makePNGChunk("IHDR", ihdr))
+	buf.Write(makeTextChunk("ccv3", base64.StdEncoding.EncodeToString([]byte(meta))))
+	buf.Write(makePNGChunk("IEND", nil))
+	return buf.Bytes()
+}
+
+func TestPNGMemoryBudgets(t *testing.T) {
+	root := t.TempDir()
+	base := makeBasePNG(t)
+	over := strings.Repeat("A", maxPNGTextBytes+1)
+	meta := `{"spec":"chara_card_v3","spec_version":"3.0","data":{"name":"预算角色","description":"元数据仍可阅读"}}`
+	encoded := base64.StdEncoding.EncodeToString([]byte(meta))
+
+	zpath := writeTempFile(t, root, "characters/解压过大.png", injectChunksBeforeIEND(t, base, makeZTxtChunk(t, "ccv3", over)))
+	if _, err := readCharacterCard(context.Background(), zpath); err == nil || !strings.Contains(err.Error(), "zTXt 解压结果超过") {
+		t.Fatalf("zTXt 超限错误 = %v", err)
+	}
+	ipath := writeTempFile(t, root, "characters/压缩文本过大.png", injectChunksBeforeIEND(t, base, makeCompressedITxtChunk(t, "ccv3", over)))
+	if _, err := readCharacterCard(context.Background(), ipath); err == nil || !strings.Contains(err.Error(), "iTXt 解压结果超过") {
+		t.Fatalf("iTXt 超限错误 = %v", err)
+	}
+
+	cardPNG := injectChunksBeforeIEND(t, base, makeTextChunk("ccv3", encoded))
+	bigPath := writeTempFile(t, root, "characters/超大文件.png", cardPNG)
+	f, err := os.OpenFile(bigPath, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(maxThumbnailBytes + 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	big, err := readCharacterCard(context.Background(), bigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if big.Name != "预算角色" || big.Avatar != nil || big.AvatarNote != fmt.Sprintf("图像超过 %d MiB，未加载缩略图", maxThumbnailBytes>>20) {
+		t.Fatalf("超大文件缩略图预算未生效：%+v", big)
+	}
+	w := ui.NewTester(func() { renderCharacterCard(big) }, 860, 560)
+	defer w.Close()
+	waitFor(t, w, big.AvatarNote)
+
+	widePath := writeTempFile(t, root, "characters/超宽.png", makeWideCharacterPNG(t, meta))
+	wide, err := readCharacterCard(context.Background(), widePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wide.Name != "预算角色" || wide.Avatar != nil || !strings.Contains(wide.AvatarNote, "未加载缩略图") {
+		t.Fatalf("超宽图像仍进入缩略图解码：%+v", wide)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := readCharacterCard(ctx, bigPath); !errors.Is(err, context.Canceled) {
+		t.Fatalf("已取消的读取错误 = %v", err)
 	}
 }
 
@@ -268,6 +395,9 @@ func TestResourcesPageUI(t *testing.T) {
 		"openai_model": "gpt-5.6-terra",
 		"temperature": 0.9,
 		"openai_max_tokens": 4096,
+		"wrap_in_quotes": false,
+		"names_behavior": 0,
+		"max_context_unlocked": true,
 		"api_key": "sk-ui-hidden-secret",
 		"proxy_password": "ui-proxy-secret",
 		"reverse_proxy": "https://hidden-proxy.local",
@@ -317,6 +447,11 @@ func TestResourcesPageUI(t *testing.T) {
 	waitFor(t, w, "默认写作")
 	waitFor(t, w, "核心指令")
 	allTexts := strings.Join(w.Texts(), "\n")
+	for _, visible := range []string{"引号包裹：关闭", "名称行为：0", "解锁上下文：开启"} {
+		if !strings.Contains(allTexts, visible) {
+			t.Fatalf("预设页未显示 %q，当前文本：%s", visible, allTexts)
+		}
+	}
 	for _, secret := range []string{"sk-ui-hidden-secret", "ui-proxy-secret", "hidden-proxy.local"} {
 		if strings.Contains(allTexts, secret) {
 			t.Fatalf("UI 文本中泄露了敏感信息 %q", secret)
@@ -347,6 +482,118 @@ func TestResourcesPageUI(t *testing.T) {
 		got, err := os.ReadFile(path)
 		if err != nil || !slices.Equal(got, want) {
 			t.Fatalf("只读浏览后文件 %s 内容发生变化：%v", path, err)
+		}
+	}
+}
+
+func TestPNGKeywordPriority(t *testing.T) {
+	root := t.TempDir()
+	base := makeBasePNG(t)
+	payload := func(name string) string {
+		return `{"spec":"chara_card_v3","spec_version":"3.0","data":{"name":"` + name + `"}}`
+	}
+	first := injectChunksBeforeIEND(t, base,
+		makeTextChunk("CCV3", base64.StdEncoding.EncodeToString([]byte(payload("首块角色")))),
+		makePNGChunk("zTXt", []byte("ccv3\x00\x00corrupted-zlib")),
+		makeTextChunk("Chara", base64.StdEncoding.EncodeToString([]byte(payload("后续角色")))),
+	)
+	path := writeTempFile(t, root, "characters/首块.png", first)
+	card, err := readCharacterCard(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if card.Name != "首块角色" {
+		t.Fatalf("后续块覆盖了首块 ccv3：%q", card.Name)
+	}
+
+	broken := injectChunksBeforeIEND(t, base,
+		makePNGChunk("zTXt", []byte("ccv3\x00\x00corrupted-zlib")),
+		makeTextChunk("chara", base64.StdEncoding.EncodeToString([]byte(payload("后续角色")))),
+	)
+	brokenPath := writeTempFile(t, root, "characters/首块损坏.png", broken)
+	if _, err := readCharacterCard(context.Background(), brokenPath); err == nil {
+		t.Fatal("首块 ccv3 损坏时不应回退到后续 chara")
+	}
+}
+
+func TestWorldBookRowKeys(t *testing.T) {
+	root := t.TempDir()
+	objectPath := writeTempFile(t, root, "worlds/无uid.json", []byte(`{
+		"name": "边境",
+		"entries": {
+			"北境": {"comment": "北境备注", "content": "北"},
+			"南境": {"comment": "南境备注", "content": "南"}
+		}
+	}`))
+	book, err := readWorldBook(objectPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(book.Entries) != 2 {
+		t.Fatalf("无 uid 世界书条目数 = %d", len(book.Entries))
+	}
+	got := map[string]worldEntry{}
+	for _, e := range book.Entries {
+		if e.UID != 0 {
+			t.Fatalf("非数字键被写入 UID：%+v", e)
+		}
+		got[e.RowKey] = e
+	}
+	if got["北境"].Comment != "北境备注" || got["南境"].Comment != "南境备注" {
+		t.Fatalf("行键未保留对象键：%+v", book.Entries)
+	}
+	showWorld := func(book *worldBook, texts ...string) {
+		t.Helper()
+		w := ui.NewTester(func() { renderWorldBook(book) }, 860, 560)
+		defer w.Close()
+		for _, text := range texts {
+			waitFor(t, w, text)
+		}
+	}
+	showWorld(book, "北境备注", "南境备注")
+
+	arrayPath := writeTempFile(t, root, "worlds/重复uid.json", []byte(`{
+		"entries": [
+			{"uid": 7, "comment": "甲备注", "content": "甲"},
+			{"uid": 7, "comment": "乙备注", "content": "乙"}
+		]
+	}`))
+	arrayBook, err := readWorldBook(arrayPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(arrayBook.Entries) != 2 || arrayBook.Entries[0].RowKey != "0" || arrayBook.Entries[1].RowKey != "1" {
+		t.Fatalf("数组行键 = %+v", arrayBook.Entries)
+	}
+	for _, e := range arrayBook.Entries {
+		if e.UID != 7 {
+			t.Fatalf("重复 UID 被改写：%+v", e)
+		}
+	}
+	showWorld(arrayBook, "甲备注", "乙备注")
+}
+
+func TestPresetModelFallback(t *testing.T) {
+	root := t.TempDir()
+	cases := []struct {
+		file string
+		body string
+		want string
+	}{
+		{"仅vertex.json", `{"vertexai_model":"gemini-vertex"}`, "gemini-vertex"},
+		{"openai优先.json", `{"openai_model":"gpt-test","vertexai_model":"gemini-vertex"}`, "gpt-test"},
+		{"claude优先.json", `{"claude_model":"claude-test","vertexai_model":"gemini-vertex"}`, "claude-test"},
+		{"google优先.json", `{"google_model":"gemini-google","vertexai_model":"gemini-vertex"}`, "gemini-google"},
+		{"vertex先于openrouter.json", `{"vertexai_model":"gemini-vertex","openrouter_model":"or-test"}`, "gemini-vertex"},
+	}
+	for _, tc := range cases {
+		path := writeTempFile(t, root, filepath.Join("OpenAI Settings", tc.file), []byte(tc.body))
+		preset, err := readOpenAIPreset(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if preset.Model != tc.want {
+			t.Fatalf("%s 模型 = %q，期望 %q", tc.file, preset.Model, tc.want)
 		}
 	}
 }

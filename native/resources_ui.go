@@ -134,8 +134,8 @@ func (st *resourceBrowserState) openResource(kind resourceKind, path string) {
 			return readOpenAIPreset(path)
 		}, renderOpenAIPreset)
 	case kindCharacter:
-		load(func(context.Context) (*characterDetail, error) {
-			return readCharacterCard(path)
+		load(func(ctx context.Context) (*characterDetail, error) {
+			return readCharacterCard(ctx, path)
 		}, renderCharacterCard)
 	}
 }
@@ -169,7 +169,7 @@ func renderWorldBook(book *worldBook) {
 		notice("该世界书暂无条目")
 		return
 	}
-	ui.List(filtered, func(e worldEntry) int { return e.UID }, func(e worldEntry, _ ui.ListRow) {
+	ui.List(filtered, func(e worldEntry) string { return e.RowKey }, func(e worldEntry, _ ui.ListRow) {
 		heading := strings.TrimSpace(e.Comment)
 		if heading == "" {
 			heading = fmt.Sprintf("条目 #%d", e.UID)
@@ -376,6 +376,9 @@ func renderCharacterCard(card *characterDetail) {
 				ui.Text(strings.Join(metaParts, "   ·   ")).Selectable().Style(s.FontSize(13))
 			} else {
 				ui.Text("无附加作者与世界书元信息").Style(muted)
+			}
+			if card.AvatarNote != "" {
+				ui.Text(card.AvatarNote).Style(muted)
 			}
 			if len(card.Tags) > 0 {
 				ui.Text("标签：" + strings.Join(card.Tags, "、")).Selectable().Style(muted)

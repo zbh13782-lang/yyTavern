@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"io"
 	"os"
 	"path/filepath"
@@ -42,6 +44,7 @@ type worldBook struct {
 
 type worldEntry struct {
 	UID         int
+	RowKey      string
 	Comment     string
 	Keys        []string
 	Secondary   []string
@@ -94,6 +97,7 @@ type characterDetail struct {
 	BookEntries int
 	Sections    []characterSection
 	Avatar      *ui.Bitmap
+	AvatarNote  string
 }
 
 type characterSection struct {
@@ -103,6 +107,12 @@ type characterSection struct {
 }
 
 var pngSignature = [8]byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}
+
+const (
+	maxPNGTextBytes   = 32 << 20
+	maxThumbnailBytes = 32 << 20
+	maxThumbnailSide  = 4096
+)
 
 func (k resourceKind) label() string {
 	switch k {
@@ -270,6 +280,7 @@ func decodeWorldEntry(fallbackKey string, m map[string]any) worldEntry {
 	prob, hasProb := asInt(m["probability"])
 	return worldEntry{
 		UID:         uid,
+		RowKey:      fallbackKey,
 		Comment:     asString(m["comment"]),
 		Keys:        keys,
 		Secondary:   secondary,
@@ -429,6 +440,15 @@ func readOpenAIPreset(path string) (*presetDetail, error) {
 	if wl.StreamOpenAI != nil {
 		detail.Params = append(detail.Params, kvPair{"流式输出", boolLabel(*wl.StreamOpenAI)})
 	}
+	if wl.WrapInQuotes != nil {
+		detail.Params = append(detail.Params, kvPair{"引号包裹", boolLabel(*wl.WrapInQuotes)})
+	}
+	if wl.NamesBehavior != nil {
+		detail.Params = append(detail.Params, kvPair{"名称行为", strconv.Itoa(*wl.NamesBehavior)})
+	}
+	if wl.MaxContextUnlocked != nil {
+		detail.Params = append(detail.Params, kvPair{"解锁上下文", boolLabel(*wl.MaxContextUnlocked)})
+	}
 	if wl.BiasPreset != "" {
 		detail.Params = append(detail.Params, kvPair{"Logit Bias", wl.BiasPreset})
 	}
@@ -473,7 +493,7 @@ func pickPresetModel(wl *openAIPresetWhitelist) string {
 		if wl.OpenAIModel != "" {
 			return wl.OpenAIModel
 		}
-		for _, m := range []string{wl.ClaudeModel, wl.GoogleModel, wl.OpenRouterModel, wl.MistralModel, wl.MiniMaxModel} {
+		for _, m := range []string{wl.ClaudeModel, wl.GoogleModel, wl.VertexAIModel, wl.OpenRouterModel, wl.MistralModel, wl.MiniMaxModel} {
 			if m != "" {
 				return m
 			}
@@ -547,8 +567,11 @@ func orderPresetPrompts(rawPrompts []rawPresetPrompt, orderSets []rawPromptOrder
 	return result
 }
 
-func readCharacterCard(path string) (*characterDetail, error) {
-	metaJSON, err := readPNGCharacterJSON(path)
+func readCharacterCard(ctx context.Context, path string) (*characterDetail, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	metaJSON, err := readPNGCharacterJSON(ctx, path)
 	if err != nil {
 		return nil, err
 	}
@@ -635,17 +658,57 @@ func readCharacterCard(path string) (*characterDetail, error) {
 	addSection("post_history", "历史后指令", pickStr("post_history_instructions"))
 	addSection("creator_notes", "创作者备注", pickStr("creator_notes"))
 
-	// 仅在选中单张角色卡后按需解码缩略图；图像像素解码失败不影响元数据只读查看。
-	if imgBytes, err := os.ReadFile(path); err == nil {
-		if bmp, err := ui.DecodeBitmapScaled(imgBytes, 128); err == nil {
-			detail.Avatar = bmp
-		}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
+	avatar, note, err := readCharacterAvatar(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	detail.Avatar = avatar
+	detail.AvatarNote = note
 	return detail, nil
 }
 
+func readCharacterAvatar(ctx context.Context, path string) (*ui.Bitmap, string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, "缩略图读取失败", nil
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, "缩略图读取失败", nil
+	}
+	if info.Size() > maxThumbnailBytes {
+		return nil, fmt.Sprintf("图像超过 %d MiB，未加载缩略图", maxThumbnailBytes>>20), nil
+	}
+	cfg, err := png.DecodeConfig(io.NewSectionReader(f, 0, info.Size()))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil, "缩略图解码失败", nil
+	}
+	if cfg.Width > maxThumbnailSide || cfg.Height > maxThumbnailSide {
+		return nil, fmt.Sprintf("图像尺寸超过 %d 像素，未加载缩略图", maxThumbnailSide), nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
+	buf := make([]byte, info.Size())
+	if _, err := io.ReadFull(io.NewSectionReader(f, 0, info.Size()), buf); err != nil {
+		return nil, "缩略图读取失败", nil
+	}
+	bmp, err := ui.DecodeBitmapScaled(buf, 128)
+	if err != nil {
+		return nil, "缩略图解码失败", nil
+	}
+	return bmp, "", nil
+}
+
 // 按 TT png_card_metadata.rs 约定：流式遍历 PNG chunk，跳过像素块，优先采用 ccv3，其次 chara。
-func readPNGCharacterJSON(path string) ([]byte, error) {
+func readPNGCharacterJSON(ctx context.Context, path string) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("打开角色卡失败：%w", err)
@@ -666,13 +729,16 @@ func readPNGCharacterJSON(path string) ([]byte, error) {
 		return nil, errors.New("无效的 PNG 文件签名")
 	}
 
-	const maxTextChunkBytes = 32 << 20
-	var v3Raw, v2Raw string
-	var hasV3, hasV2 bool
 	var header [8]byte
+	encoded := ""
+	found := false
+	selectedRank := 2
 	pos := int64(len(sig))
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		_, err := io.ReadFull(f, header[:])
 		if errors.Is(err, io.EOF) {
 			break
@@ -699,7 +765,7 @@ func readPNGCharacterJSON(path string) ([]byte, error) {
 			}
 			continue
 		}
-		if length > maxTextChunkBytes {
+		if length > maxPNGTextBytes {
 			return nil, fmt.Errorf("PNG %s 元数据块过大", chunkType)
 		}
 		data := make([]byte, length)
@@ -716,36 +782,53 @@ func readPNGCharacterJSON(path string) ([]byte, error) {
 		if !ok {
 			continue
 		}
-		if kw != "ccv3" && kw != "chara" {
-			continue
-		}
-		// 已取得有效 ccv3 时忽略后续 chara，防止损坏的旧块使有效 V3 卡片失败。
-		if kw == "chara" && hasV3 {
+		rank, matched := characterKeywordRank(kw)
+		if !matched || rank >= selectedRank {
 			continue
 		}
 		text, err := decodePNGTextChunk(chunkType, data)
 		if err != nil {
 			return nil, err
 		}
-		if kw == "ccv3" {
-			v3Raw = text
-			hasV3 = true
-		} else if kw == "chara" && !hasV2 {
-			v2Raw = text
-			hasV2 = true
+		encoded = text
+		found = true
+		if rank == 0 {
+			break
 		}
+		selectedRank = rank
 	}
 
-	encoded := ""
-	switch {
-	case hasV3:
-		encoded = v3Raw
-	case hasV2:
-		encoded = v2Raw
-	default:
+	if !found {
 		return nil, errors.New("PNG 元数据中未包含角色卡信息（ccv3/chara）")
 	}
 	return decodeCardBase64(encoded)
+}
+
+func characterKeywordRank(keyword string) (int, bool) {
+	switch {
+	case asciiEqualFold(keyword, "ccv3"):
+		return 0, true
+	case asciiEqualFold(keyword, "chara"):
+		return 1, true
+	default:
+		return 0, false
+	}
+}
+
+func asciiEqualFold(value, lower string) bool {
+	if len(value) != len(lower) {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lower[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func peekPNGTextKeyword(data []byte) (string, bool) {
@@ -777,11 +860,7 @@ func decodePNGTextChunk(chunkType string, data []byte) (string, error) {
 			return "", fmt.Errorf("zTXt 解压失败：%w", err)
 		}
 		defer zr.Close()
-		out, err := io.ReadAll(zr)
-		if err != nil {
-			return "", fmt.Errorf("zTXt 读取解压数据失败：%w", err)
-		}
-		return string(out), nil
+		return readInflatedText(zr, "zTXt")
 	case "iTXt":
 		if len(rest) < 2 {
 			return "", errors.New("iTXt 元数据块缺少压缩标记")
@@ -810,17 +889,24 @@ func decodePNGTextChunk(chunkType string, data []byte) (string, error) {
 				return "", fmt.Errorf("iTXt 解压失败：%w", err)
 			}
 			defer zr.Close()
-			out, err := io.ReadAll(zr)
-			if err != nil {
-				return "", fmt.Errorf("iTXt 读取解压数据失败：%w", err)
-			}
-			return string(out), nil
+			return readInflatedText(zr, "iTXt")
 		default:
 			return "", fmt.Errorf("无效的 iTXt 压缩标记：%d", compFlag)
 		}
 	default:
 		return "", fmt.Errorf("未知文本块类型：%s", chunkType)
 	}
+}
+
+func readInflatedText(r io.Reader, kind string) (string, error) {
+	out, err := io.ReadAll(io.LimitReader(r, maxPNGTextBytes+1))
+	if err != nil {
+		return "", fmt.Errorf("%s 解压失败：%w", kind, err)
+	}
+	if len(out) > maxPNGTextBytes {
+		return "", fmt.Errorf("%s 解压结果超过 %d MiB", kind, maxPNGTextBytes>>20)
+	}
+	return string(out), nil
 }
 
 func decodeCardBase64(s string) ([]byte, error) {
