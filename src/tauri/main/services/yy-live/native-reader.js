@@ -1,7 +1,7 @@
 import { event_types } from '../../../../scripts/events.js';
 
 const TAIL = 50;
-const BLOCK_TAGS = new Set(['script', 'iframe', 'object', 'embed']);
+const RICH_TEXT_PLACEHOLDER = '交互内容留在 TT';
 const PROJECTION_EVENTS = [
     event_types.CHAT_CHANGED,
     event_types.MESSAGE_EDITED,
@@ -89,105 +89,26 @@ function displayText(message) {
     return typeof message?.mes === 'string' ? message.mes : '';
 }
 
-function parseTag(raw, start) {
-    if (raw[start] !== '<') {
-        return null;
-    }
-    let cursor = start + 1;
-    if (raw.startsWith('!--', cursor)) {
-        const end = raw.indexOf('-->', cursor);
-        const close = end < 0 ? raw.length : end + 3;
-        return { name: '!--', source: raw.slice(start, close), end: close, selfClosing: true };
-    }
-    if (raw[cursor] === '/') {
-        cursor += 1;
-    }
-    const nameStart = cursor;
-    while (cursor < raw.length && /[A-Za-z0-9]/.test(raw[cursor])) {
-        cursor += 1;
-    }
-    if (cursor === nameStart) {
-        return null;
-    }
-    const name = raw.slice(nameStart, cursor).toLowerCase();
-    let quote = '';
-    for (; cursor < raw.length; cursor++) {
-        const char = raw[cursor];
-        if (quote) {
-            if (char === quote) {
-                quote = '';
-            }
+function isConfirmedStaticText(raw) {
+    for (let index = 0; index < raw.length; index++) {
+        if (raw[index] !== '<') {
             continue;
         }
-        if (char === '"' || char === '\'') {
-            quote = char;
+        const next = raw[index + 1];
+        if (next === undefined || next === '=' || /\s/.test(next) || /[0-9]/.test(next)) {
             continue;
         }
-        if (char === '>') {
-            const source = raw.slice(start, cursor + 1);
-            return {
-                name,
-                source,
-                end: cursor + 1,
-                selfClosing: /\/\s*>$/.test(source),
-            };
-        }
+        return false;
     }
-    return null;
-}
-
-function indexAfterClose(raw, from, name) {
-    const match = new RegExp(`</${name}\\b[^>]*>`, 'i').exec(raw.slice(from));
-    if (!match) {
-        return raw.length;
-    }
-    return from + match.index + match[0].length;
-}
-
-function stripEventHandlers(source) {
-    return source.replace(/\s+on[a-zA-Z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/g, '');
+    return true;
 }
 
 function staticText(source) {
     const raw = typeof source === 'string' ? source : '';
-    let rich = false;
-    let text = '';
-    let cursor = 0;
-    while (cursor < raw.length) {
-        const mark = raw.indexOf('<', cursor);
-        if (mark < 0) {
-            text += raw.slice(cursor);
-            break;
-        }
-        text += raw.slice(cursor, mark);
-        const tag = parseTag(raw, mark);
-        if (!tag) {
-            text += '<';
-            cursor = mark + 1;
-            continue;
-        }
-        if (tag.name === '!--') {
-            if (/<(script|iframe|object|embed)\b/i.test(tag.source)) {
-                rich = true;
-                cursor = tag.end;
-                continue;
-            }
-        }
-        if (BLOCK_TAGS.has(tag.name)) {
-            rich = true;
-            cursor = tag.selfClosing || tag.name === 'embed'
-                ? tag.end
-                : indexAfterClose(raw, tag.end, tag.name);
-            continue;
-        }
-        const cleaned = stripEventHandlers(tag.source);
-        if (cleaned !== tag.source) {
-            rich = true;
-        }
-        text += cleaned;
-        cursor = tag.end;
+    if (isConfirmedStaticText(raw)) {
+        return { text: raw, rich: false };
     }
-    return { text, rich };
+    return { text: RICH_TEXT_PLACEHOLDER, rich: true };
 }
 
 function buildProjection(session) {

@@ -177,28 +177,67 @@ test('leaving the session publishes null and a path id is not a target', async (
     assert.equal(projections(fresh.calls).length, 0);
 });
 
-test('script and iframe content stays out of the static text', async () => {
+test('unconfirmed rows publish a placeholder and no private markers', async () => {
+    const placeholder = '交互内容留在 TT';
+    const markers = [
+        'synthetic-script',
+        'synthetic-frame',
+        'synthetic-slash-script',
+        'synthetic-slash-iframe',
+        'synthetic-slash-object',
+        'synthetic-embed',
+        'synthetic-onevent',
+        'synthetic-slash-attr',
+        'synthetic-broken',
+        'synthetic-comment',
+        'synthetic-hidden-mes',
+        'synthetic-display-embed',
+    ];
+    const unsafe = [
+        '前<script>synthetic-script</script>中<iframe src="synthetic-frame">内</iframe>后',
+        '<script/>synthetic-slash-script',
+        '<script />synthetic-slash-script-space',
+        '<script/ >synthetic-slash-script-gap',
+        '<iframe/>synthetic-slash-iframe后文',
+        '<object/>synthetic-slash-object后文',
+        '<embed src="synthetic-embed">后文',
+        '<img OnError="synthetic-onevent">',
+        '<img/onerror=synthetic-slash-attr>',
+        '<div/oNclick=synthetic-slash-attr-mixed>',
+        '<script synthetic-broken',
+        '<!-- synthetic-comment -->可见',
+    ];
     const { calls, reader } = harness(characterState([
+        message({ mes: '普通中文 **markdown** 1 < 2' }),
+        message({ mes: '价格<10 且 a<=b' }),
         message({
-            mes: '前<script>synthetic-script</script>中<iframe src="synthetic-frame">内</iframe>后<img onerror="synthetic-handler">尾',
+            mes: 'synthetic-hidden-mes<script>synthetic-script</script>',
+            extra: { display_text: '已有显示文本' },
         }),
-        message({ mes: '<!-- <script>synthetic-comment</script> -->可见' }),
-        message({ mes: '普通 **markdown** 1 < 2' }),
+        message({
+            mes: 'synthetic-hidden-mes',
+            extra: { display_text: '<embed>synthetic-display-embed' },
+        }),
+        ...unsafe.map(mes => message({ mes })),
     ]));
     assert.equal(await reader, true);
     await until(() => projections(calls).length === 1);
-    const rows = projections(calls)[0].rows;
-    const encoded = JSON.stringify(rows);
-    assert.equal(encoded.includes('synthetic-script'), false);
-    assert.equal(encoded.includes('synthetic-frame'), false);
-    assert.equal(encoded.includes('synthetic-handler'), false);
-    assert.equal(encoded.includes('synthetic-comment'), false);
-    assert.equal(rows[0].text, '前中后<img>尾');
-    assert.equal(rows[0].rich, true);
-    assert.equal(rows[1].text, '可见');
-    assert.equal(rows[1].rich, true);
-    assert.equal(rows[2].text, '普通 **markdown** 1 < 2');
+    const projection = projections(calls)[0];
+    const rows = projection.rows;
+    assert.equal(rows[0].text, '普通中文 **markdown** 1 < 2');
+    assert.equal(rows[0].rich, false);
+    assert.equal(rows[1].text, '价格<10 且 a<=b');
+    assert.equal(rows[1].rich, false);
+    assert.equal(rows[2].text, '已有显示文本');
     assert.equal(rows[2].rich, false);
+    for (const row of rows.slice(3)) {
+        assert.equal(row.text, placeholder);
+        assert.equal(row.rich, true);
+    }
+    const encoded = JSON.stringify(projection);
+    for (const marker of markers) {
+        assert.equal(encoded.includes(marker), false, marker);
+    }
 });
 
 test('swipe and loaded history publish through the same command', async () => {
