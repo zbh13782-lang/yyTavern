@@ -12,6 +12,8 @@ import (
 
 type liveState struct {
 	Status string
+	Handle string
+	Epoch  int64
 	Kind   string
 	ID     string
 	ChatID string
@@ -26,7 +28,7 @@ func livePage(in io.ReadCloser, out io.WriteCloser, errW io.Writer) {
 	c := ui.Current()
 	ctx, cancel := context.WithCancel(context.Background())
 	ui.OnCleanup(cancel)
-	req := make(chan struct{}, 1)
+	box := newCancelBox()
 	go func() {
 		_ = serve(ctx, in, out, errW, func(next liveState) error {
 			if ctx.Err() != nil {
@@ -39,7 +41,7 @@ func livePage(in io.ReadCloser, out io.WriteCloser, errW io.Writer) {
 				}
 			})
 			return nil
-		}, req)
+		}, box)
 		// 只在真实事件循环里退出。界面测试没有 App.Run。关窗已经取消上下文，再 Quit 会在关闭过程里重入。
 		if ctx.Err() != nil || !mygo.App.IsReady() {
 			return
@@ -48,17 +50,17 @@ func livePage(in io.ReadCloser, out io.WriteCloser, errW io.Writer) {
 	}()
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.DynamicOn(state.Get, func(st *liveState) {
-			renderLive(*st, func() {
-				select {
-				case req <- struct{}{}:
-				default:
+			renderLive(*st, func(handle string, epoch int64) {
+				if handle == "" {
+					return
 				}
+				box.push(handle, epoch)
 			})
 		})
 	})
 }
 
-func renderLive(st liveState, cancel func()) {
+func renderLive(st liveState, cancel func(handle string, epoch int64)) {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Row().Style(toolbar).Children(func() {
 			if st.ID != "" {
@@ -69,7 +71,10 @@ func renderLive(st liveState, cancel func()) {
 			} else {
 				ui.Text("当前会话").Style(title, s.Grow(1))
 			}
-			ui.Button("取消").Disabled(func() bool { return !st.Active }).OnClick(cancel)
+			handle, epoch := st.Handle, st.Epoch
+			ui.Button("取消").Disabled(func() bool { return !st.Active || handle == "" }).OnClick(func() {
+				cancel(handle, epoch)
+			})
 		})
 		ui.Box().Style(rule)
 		if len(st.Rows) == 0 {

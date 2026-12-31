@@ -26,7 +26,8 @@ type running struct {
 	hostIn    *bufio.Reader
 	stderr    *bytes.Buffer
 	cancel    context.CancelFunc
-	cancelReq chan struct{}
+	box       *cancelBox
+	hold      func(liveState)
 	exited    chan struct{}
 	errc      chan error
 	once      sync.Once
@@ -53,7 +54,7 @@ func startPipe(t *testing.T, handshake bool) *running {
 		hostIn:    bufio.NewReader(parentIn),
 		stderr:    &bytes.Buffer{},
 		cancel:    cancel,
-		cancelReq: make(chan struct{}, 1),
+		box:       newCancelBox(),
 		exited:    make(chan struct{}),
 		errc:      make(chan error, 1),
 	}
@@ -63,9 +64,13 @@ func startPipe(t *testing.T, handshake bool) *running {
 			r.mu.Lock()
 			r.states = append(r.states, st)
 			r.cond.Broadcast()
+			hook := r.hold
 			r.mu.Unlock()
+			if hook != nil {
+				hook(st)
+			}
 			return nil
-		}, r.cancelReq)
+		}, r.box)
 		close(r.exited)
 	}()
 	t.Cleanup(r.stop)
@@ -220,6 +225,22 @@ func oneRow(index int64, text string) []liveRow {
 	return []liveRow{{Index: index, Author: "甲", Text: text, Role: "user", Rich: false}}
 }
 
+func (r *running) click(handle string, epoch int64) *cancelIntent {
+	r.t.Helper()
+	return r.box.push(handle, epoch)
+}
+
+func (r *running) waitClick(in *cancelIntent) bool {
+	r.t.Helper()
+	select {
+	case <-in.done:
+		return in.sent
+	case <-time.After(5 * time.Second):
+		r.t.Fatal("取消意图没有处理")
+		return false
+	}
+}
+
 func TestLiveSession(t *testing.T) {
 	r := startPipe(t, true)
 	r.prime()
@@ -262,7 +283,7 @@ func TestLiveSession(t *testing.T) {
 func TestLiveCancelDoesNotResubscribe(t *testing.T) {
 	r := startPipe(t, true)
 	r.prime()
-	r.cancelReq <- struct{}{}
+	r.click("h-1", 1)
 	if got := r.read(); got != `{"v":1,"type":"cancel","handle":"h-1","epoch":1}` {
 		t.Fatalf("cancel: %s", got)
 	}
@@ -371,7 +392,7 @@ func TestLiveWindowClose(t *testing.T) {
 func TestLiveCancelThenClose(t *testing.T) {
 	r := startPipe(t, true)
 	r.prime()
-	r.cancelReq <- struct{}{}
+	r.click("h-1", 1)
 	if got := r.read(); got != `{"v":1,"type":"cancel","handle":"h-1","epoch":1}` {
 		t.Fatalf("cancel: %s", got)
 	}
@@ -445,6 +466,112 @@ func TestLiveArgs(t *testing.T) {
 	mode, root, err = parseArgs([]string{"-data", dir})
 	if err != nil || mode != modeLibrary || root != dir {
 		t.Fatal(mode, root, err)
+	}
+}
+
+func TestLiveStaleCancelDoesNotReachNext(t *testing.T) {
+	r := startPipe(t, true)
+	r.prime()
+	release := make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(open)
+	entered := make(chan struct{})
+	var enteredOnce sync.Once
+	r.mu.Lock()
+	r.hold = func(st liveState) {
+		if st.Status == "等待当前会话" && !st.Active {
+			enteredOnce.Do(func() { close(entered) })
+			<-release
+		}
+	}
+	r.mu.Unlock()
+	r.write(`{"v":1,"type":"end","handle":"h-1","epoch":1,"seq":2,"reason":"changed"}`)
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("没有进入等待")
+	}
+	stale := r.click("h-1", 1)
+	open()
+	if got := r.read(); got != `{"v":1,"type":"subscribe"}` {
+		t.Fatalf("subscribe: %s", got)
+	}
+	if r.waitClick(stale) {
+		t.Fatal("旧点击取消了后面的会话")
+	}
+	r.write(snapLine(1, 1, 2, "h-2", "角色乙", "会话乙", "character", 1, oneRow(0, "新会话")))
+	if got := r.read(); got != `{"v":1,"type":"ack","handle":"h-2","epoch":2,"seq":1}` {
+		t.Fatalf("ack: %s", got)
+	}
+	r.write(snapLine(2, 2, 2, "h-2", "角色乙", "会话乙", "character", 1, oneRow(0, "新会话")))
+	if got := r.read(); got != `{"v":1,"type":"ack","handle":"h-2","epoch":2,"seq":2}` {
+		t.Fatalf("ack: %s", got)
+	}
+	fresh := r.click("h-2", 2)
+	if !r.waitClick(fresh) {
+		t.Fatal("新点击没有送出")
+	}
+	if got := r.read(); got != `{"v":1,"type":"cancel","handle":"h-2","epoch":2}` {
+		t.Fatalf("cancel: %s", got)
+	}
+}
+
+func TestLiveCancelKeepsLatest(t *testing.T) {
+	r := startPipe(t, true)
+	r.prime()
+	r.write(`{"v":1,"type":"end","handle":"h-1","epoch":1,"seq":2,"reason":"changed"}`)
+	if got := r.read(); got != `{"v":1,"type":"subscribe"}` {
+		t.Fatalf("subscribe: %s", got)
+	}
+	release := make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(open)
+	entered := make(chan struct{})
+	var enteredOnce sync.Once
+	r.mu.Lock()
+	r.hold = func(st liveState) {
+		if st.Handle == "h-2" && st.Active {
+			enteredOnce.Do(func() { close(entered) })
+			<-release
+		}
+	}
+	r.mu.Unlock()
+	r.write(snapLine(1, 1, 2, "h-2", "角色乙", "会话乙", "character", 1, oneRow(0, "新会话")))
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("没有停在新快照")
+	}
+	old := r.click("h-1", 1)
+	fresh := r.click("h-2", 2)
+	if r.waitClick(old) {
+		t.Fatal("旧点击没有被替换")
+	}
+	open()
+	if !r.waitClick(fresh) {
+		t.Fatal("新点击没有送出")
+	}
+	if got := r.read(); got != `{"v":1,"type":"ack","handle":"h-2","epoch":2,"seq":1}` {
+		t.Fatalf("ack: %s", got)
+	}
+	if got := r.read(); got != `{"v":1,"type":"cancel","handle":"h-2","epoch":2}` {
+		t.Fatalf("cancel: %s", got)
+	}
+}
+
+func TestLiveCancelIgnoresWithoutHandle(t *testing.T) {
+	r := startPipe(t, true)
+	r.prime()
+	empty := r.click("", 1)
+	wrong := r.click("h-1", 9)
+	if r.waitClick(empty) || r.waitClick(wrong) {
+		t.Fatal("不匹配的点击被送出")
+	}
+	r.write(snapLine(2, 2, 1, "h-1", "角色甲", "会话甲", "character", 1, oneRow(0, "下一帧")))
+	if got := r.read(); got != `{"v":1,"type":"ack","handle":"h-1","epoch":1,"seq":2}` {
+		t.Fatalf("ack: %s", got)
 	}
 }
 

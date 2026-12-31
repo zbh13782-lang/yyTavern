@@ -10,6 +10,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -500,29 +501,78 @@ type subState struct {
 	cancelSent bool
 }
 
-type session struct {
-	ctx        context.Context
-	br         *bufio.Reader
-	out        io.Writer
-	errW       io.Writer
-	apply      func(liveState) error
-	cancelReq  <-chan struct{}
-	phase      phase
-	sub        subState
-	wantCancel bool
+// 只保留还没送出的最后一次点击。缓冲里的旧信号不能把新会话上的点击丢掉。
+type cancelBox struct {
+	mu   sync.Mutex
+	cur  *cancelIntent
+	kick chan struct{}
 }
 
-func serve(ctx context.Context, in io.ReadCloser, out io.WriteCloser, errW io.Writer, apply func(liveState) error, cancelReq <-chan struct{}) error {
+type cancelIntent struct {
+	handle string
+	epoch  int64
+	done   chan struct{}
+	once   sync.Once
+	sent   bool
+}
+
+func newCancelBox() *cancelBox {
+	return &cancelBox{kick: make(chan struct{}, 1)}
+}
+
+func (b *cancelBox) push(handle string, epoch int64) *cancelIntent {
+	in := &cancelIntent{handle: handle, epoch: epoch, done: make(chan struct{})}
+	b.mu.Lock()
+	prev := b.cur
+	b.cur = in
+	b.mu.Unlock()
+	if prev != nil {
+		prev.finish(false)
+	}
+	select {
+	case b.kick <- struct{}{}:
+	default:
+	}
+	return in
+}
+
+func (b *cancelBox) take() *cancelIntent {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	in := b.cur
+	b.cur = nil
+	return in
+}
+
+func (in *cancelIntent) finish(sent bool) {
+	in.once.Do(func() {
+		in.sent = sent
+		close(in.done)
+	})
+}
+
+type session struct {
+	ctx   context.Context
+	br    *bufio.Reader
+	out   io.Writer
+	errW  io.Writer
+	apply func(liveState) error
+	box   *cancelBox
+	phase phase
+	sub   subState
+}
+
+func serve(ctx context.Context, in io.ReadCloser, out io.WriteCloser, errW io.Writer, apply func(liveState) error, box *cancelBox) error {
 	defer in.Close()
 	defer out.Close()
 	s := &session{
-		ctx:       ctx,
-		br:        bufio.NewReader(in),
-		out:       out,
-		errW:      errW,
-		apply:     apply,
-		cancelReq: cancelReq,
-		phase:     phaseReady,
+		ctx:   ctx,
+		br:    bufio.NewReader(in),
+		out:   out,
+		errW:  errW,
+		apply: apply,
+		box:   box,
+		phase: phaseReady,
 	}
 	if err := writeJSON(out, head{V: 1, Type: "hello"}); err != nil {
 		return s.fail(err)
@@ -567,9 +617,14 @@ func (s *session) readFrame() ([]byte, error) {
 		select {
 		case <-s.ctx.Done():
 			return nil, s.ctx.Err()
-		case <-s.cancelReq:
-			s.wantCancel = true
-			if err := s.sendCancel(); err != nil {
+		case <-s.box.kick:
+			intent := s.box.take()
+			if intent == nil {
+				continue
+			}
+			sent, err := s.emitCancel(intent.handle, intent.epoch)
+			intent.finish(sent)
+			if err != nil {
 				return nil, err
 			}
 		case g := <-ch:
@@ -625,6 +680,8 @@ func (s *session) onSnapshot(frame snapshot) error {
 	rows := make([]liveRow, len(frame.Rows))
 	copy(rows, frame.Rows)
 	state := liveState{
+		Handle: frame.Handle,
+		Epoch:  frame.Epoch,
 		Kind:   frame.Target.Kind,
 		ID:     frame.Target.ID,
 		ChatID: frame.Target.ChatID,
@@ -638,10 +695,7 @@ func (s *session) onSnapshot(frame snapshot) error {
 	if err := s.apply(state); err != nil {
 		return err
 	}
-	if err := writeJSON(s.out, ackMsg{V: 1, Type: "ack", Handle: frame.Handle, Epoch: frame.Epoch, Seq: frame.Seq}); err != nil {
-		return err
-	}
-	return s.sendCancel()
+	return writeJSON(s.out, ackMsg{V: 1, Type: "ack", Handle: frame.Handle, Epoch: frame.Epoch, Seq: frame.Seq})
 }
 
 func (s *session) checkSnapshot(frame snapshot) error {
@@ -676,7 +730,7 @@ func (s *session) onEnd(frame endFrame) error {
 	if frame.Seq != s.sub.seq+1 {
 		return proto("序号不连续")
 	}
-	s.wantCancel = false
+
 	switch frame.Reason {
 	case "changed":
 		return s.subscribe()
@@ -693,23 +747,19 @@ func (s *session) onEnd(frame endFrame) error {
 	}
 }
 
-func (s *session) sendCancel() error {
-	if !s.wantCancel || s.phase != phaseActive || s.sub.cancelSent || s.sub.handle == "" {
-		return nil
+func (s *session) emitCancel(handle string, epoch int64) (bool, error) {
+	if handle == "" || s.phase != phaseActive || s.sub.cancelSent || s.sub.handle != handle || s.sub.epoch != epoch {
+		return false, nil
 	}
-	if err := writeJSON(s.out, cancelMsg{V: 1, Type: "cancel", Handle: s.sub.handle, Epoch: s.sub.epoch}); err != nil {
-		return err
+	if err := writeJSON(s.out, cancelMsg{V: 1, Type: "cancel", Handle: handle, Epoch: epoch}); err != nil {
+		return false, err
 	}
 	s.sub.cancelSent = true
-	return nil
+	return true, nil
 }
 
 func (s *session) shutdown() {
-	if s.phase != phaseActive || s.sub.cancelSent || s.sub.handle == "" {
-		return
-	}
-	_ = writeJSON(s.out, cancelMsg{V: 1, Type: "cancel", Handle: s.sub.handle, Epoch: s.sub.epoch})
-	s.sub.cancelSent = true
+	_, _ = s.emitCancel(s.sub.handle, s.sub.epoch)
 }
 
 func (s *session) onEOF() error {
