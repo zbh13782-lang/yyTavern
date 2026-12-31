@@ -134,8 +134,8 @@ func (st *resourceBrowserState) openResource(kind resourceKind, path string) {
 			return readOpenAIPreset(path)
 		}, renderOpenAIPreset)
 	case kindCharacter:
-		load(func(context.Context) (*characterDetail, error) {
-			return readCharacterCard(path)
+		load(func(ctx context.Context) (*characterDetail, error) {
+			return readCharacterCard(ctx, path)
 		}, renderCharacterCard)
 	}
 }
@@ -376,6 +376,9 @@ func renderCharacterCard(card *characterDetail) {
 				ui.Text(strings.Join(metaParts, "   ·   ")).Selectable().Style(s.FontSize(13))
 			} else {
 				ui.Text("无附加作者与世界书元信息").Style(muted)
+			}
+			if card.AvatarNote != "" {
+				ui.Text(card.AvatarNote).Style(muted)
 			}
 			if len(card.Tags) > 0 {
 				ui.Text("标签：" + strings.Join(card.Tags, "、")).Selectable().Style(muted)

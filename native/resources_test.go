@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"image"
@@ -210,7 +212,7 @@ func TestResourcesCatalogAndDecode(t *testing.T) {
 	v3PNG := injectChunksBeforeIEND(t, base, makeZTxtChunk(t, "ccv3", base64.StdEncoding.EncodeToString([]byte(v3JSON))), v2Broken)
 	v3Path := writeTempFile(t, root, "characters/星野铃.png", v3PNG)
 
-	card, err := readCharacterCard(v3Path)
+	card, err := readCharacterCard(context.Background(), v3Path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,20 +223,111 @@ func TestResourcesCatalogAndDecode(t *testing.T) {
 	itxtJSON := `{"spec":"chara_card_v2","spec_version":"2.0","name":"旧版角色","description":"顶层字段回退"}`
 	itxtPNG := injectChunksBeforeIEND(t, base, makeITxtChunk("chara", base64.StdEncoding.EncodeToString([]byte(itxtJSON))))
 	itxtPath := writeTempFile(t, root, "characters/旧版角色.png", itxtPNG)
-	card2, err := readCharacterCard(itxtPath)
+	card2, err := readCharacterCard(context.Background(), itxtPath)
 	if err != nil || card2.Name != "旧版角色" || len(card2.Sections) != 1 {
 		t.Fatalf("iTXt 角色卡解析异常：%+v, %v", card2, err)
 	}
 
 	plainPath := writeTempFile(t, root, "characters/无元数据.png", base)
-	if _, err := readCharacterCard(plainPath); err == nil {
+	if _, err := readCharacterCard(context.Background(), plainPath); err == nil {
 		t.Fatal("缺少角色元数据的 PNG 应当报错")
 	}
 
 	truncated := append(append([]byte{}, pngSignature[:]...), 0, 0, 0, 20, 'I', 'D', 'A', 'T', 1, 2)
 	truncPath := writeTempFile(t, root, "characters/截断.png", truncated)
-	if _, err := readCharacterCard(truncPath); err == nil {
+	if _, err := readCharacterCard(context.Background(), truncPath); err == nil {
 		t.Fatal("截断的 PNG 应当报错")
+	}
+}
+
+func makeCompressedITxtChunk(t *testing.T, keyword, value string) []byte {
+	t.Helper()
+	var compressed bytes.Buffer
+	zw := zlib.NewWriter(&compressed)
+	if _, err := zw.Write([]byte(value)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var data bytes.Buffer
+	data.WriteString(keyword)
+	data.WriteByte(0)
+	data.WriteByte(1)
+	data.WriteByte(0)
+	data.WriteByte(0)
+	data.WriteByte(0)
+	data.Write(compressed.Bytes())
+	return makePNGChunk("iTXt", data.Bytes())
+}
+
+func makeWideCharacterPNG(t *testing.T, meta string) []byte {
+	t.Helper()
+	ihdr := make([]byte, 13)
+	binary.BigEndian.PutUint32(ihdr[0:4], uint32(maxThumbnailSide+1))
+	binary.BigEndian.PutUint32(ihdr[4:8], 1)
+	ihdr[8] = 8
+	ihdr[9] = 6
+	var buf bytes.Buffer
+	buf.Write(pngSignature[:])
+	buf.Write(makePNGChunk("IHDR", ihdr))
+	buf.Write(makeTextChunk("ccv3", base64.StdEncoding.EncodeToString([]byte(meta))))
+	buf.Write(makePNGChunk("IEND", nil))
+	return buf.Bytes()
+}
+
+func TestPNGMemoryBudgets(t *testing.T) {
+	root := t.TempDir()
+	base := makeBasePNG(t)
+	over := strings.Repeat("A", maxPNGTextBytes+1)
+	meta := `{"spec":"chara_card_v3","spec_version":"3.0","data":{"name":"预算角色","description":"元数据仍可阅读"}}`
+	encoded := base64.StdEncoding.EncodeToString([]byte(meta))
+
+	zpath := writeTempFile(t, root, "characters/解压过大.png", injectChunksBeforeIEND(t, base, makeZTxtChunk(t, "ccv3", over)))
+	if _, err := readCharacterCard(context.Background(), zpath); err == nil || !strings.Contains(err.Error(), "zTXt 解压结果超过") {
+		t.Fatalf("zTXt 超限错误 = %v", err)
+	}
+	ipath := writeTempFile(t, root, "characters/压缩文本过大.png", injectChunksBeforeIEND(t, base, makeCompressedITxtChunk(t, "ccv3", over)))
+	if _, err := readCharacterCard(context.Background(), ipath); err == nil || !strings.Contains(err.Error(), "iTXt 解压结果超过") {
+		t.Fatalf("iTXt 超限错误 = %v", err)
+	}
+
+	cardPNG := injectChunksBeforeIEND(t, base, makeTextChunk("ccv3", encoded))
+	bigPath := writeTempFile(t, root, "characters/超大文件.png", cardPNG)
+	f, err := os.OpenFile(bigPath, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(maxThumbnailBytes + 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	big, err := readCharacterCard(context.Background(), bigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if big.Name != "预算角色" || big.Avatar != nil || big.AvatarNote != fmt.Sprintf("图像超过 %d MiB，未加载缩略图", maxThumbnailBytes>>20) {
+		t.Fatalf("超大文件缩略图预算未生效：%+v", big)
+	}
+	w := ui.NewTester(func() { renderCharacterCard(big) }, 860, 560)
+	defer w.Close()
+	waitFor(t, w, big.AvatarNote)
+
+	widePath := writeTempFile(t, root, "characters/超宽.png", makeWideCharacterPNG(t, meta))
+	wide, err := readCharacterCard(context.Background(), widePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wide.Name != "预算角色" || wide.Avatar != nil || !strings.Contains(wide.AvatarNote, "未加载缩略图") {
+		t.Fatalf("超宽图像仍进入缩略图解码：%+v", wide)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := readCharacterCard(ctx, bigPath); !errors.Is(err, context.Canceled) {
+		t.Fatalf("已取消的读取错误 = %v", err)
 	}
 }
 

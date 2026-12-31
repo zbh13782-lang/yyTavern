@@ -34,19 +34,22 @@ OpenAI 预设采用强类型结构体 `openAIPresetWhitelist` 反序列化，未
 
 ## 4. 数据边界与踩坑记录
 
-1. **PNG Chunk 跳过与截断校验**
-   - **问题**：角色卡 PNG 可能包含数 MB 像素数据（`IDAT`），且 POSIX `Seek` 允许偏移超过文件尾而不返回错误，若直接跳过 `IDAT` 长度而不校验文件总大小，会漏报截断的 PNG 文件。
-   - **处理**：打开文件后先通过 `Stat` 获取 `fileSize`，逐 chunk 校验 `pos + length + 4 <= fileSize`；非文本块直接 `Seek` 跳过，仅读取 `tEXt`、`zTXt`、`iTXt` 块并限制单文本块上限 32 MiB。
+1. **PNG Chunk 跳过、截断校验与解压上限**
+   - **问题**：角色卡 PNG 可能包含数 MB 像素数据（`IDAT`），且 POSIX `Seek` 允许偏移超过文件尾而不返回错误，若直接跳过 `IDAT` 长度而不校验文件总大小，会漏报截断的 PNG 文件。`zTXt` / `iTXt` 若只限制压缩块为 32 MiB，解压结果仍可放大到远超该上限。
+   - **处理**：打开文件后先通过 `Stat` 获取 `fileSize`，逐 chunk 校验 `pos + length + 4 <= fileSize`；非文本块直接 `Seek` 跳过。`tEXt`、`zTXt`、`iTXt` 的压缩块上限为 32 MiB。`zTXt` 与压缩 `iTXt` 的解压结果也不得超过 32 MiB，超出时停止继续读取并返回错误，由 `load` 在详情区显示该错误。未压缩文本不再二次限制。
 2. **`ccv3` 优先于 `chara` 且隔离损坏旧块**
    - **问题**：TT `png_card_metadata.rs` 中，部分导出卡片同时携带 V3（`ccv3`）与 V2（`chara`）块，且可能出现 `ccv3` 有效而后续 `chara` 损坏的情况。
-   - **处理**：解析器记录 `ccv3` 后跳过后续 `chara` 块的解压与解码，保证与 TT 行为一致；当 `ccv3` 与 `chara` 均缺失、Base64 非法或 JSON 损坏时直接报错，不输出半残结果。
-3. **缩略图按需解码与降级边界**
-   - **问题**：角色卡列表若提前解码所有 PNG 像素会导致显著内存与首屏开销。
-   - **处理**：仅在选中单张角色卡后调用 MyGo 内置 `ui.DecodeBitmapScaled(raw, 128)` 生成缩略图；若某张卡片文本元数据有效但图像像素异常，保留元数据展示而不阻断浏览。
-4. **世界书 `entries` 双格式兼容**
+   - **处理**：解析器记录 `ccv3` 后跳过后续 `chara` 块的解压与解码，保证与 TT `read_preferred_text_chunk` 的优先级一致；当 `ccv3` 与 `chara` 均缺失、Base64 非法或 JSON 损坏时直接报错，不输出半残结果。
+3. **缩略图读取与解码预算**
+   - **问题**：选中角色卡后若先 `os.ReadFile` 整张 PNG，再交给 `ui.DecodeBitmapScaled`，流式跳过 `IDAT` 的元数据路径不再构成内存边界。交错或少位深 PNG 会回退到整图解码。
+   - **处理**：元数据解析成功后才处理缩略图。先 `Stat`：文件大于 32 MiB 则不读像素。未超限时只解析 `IHDR`；单边大于 4096 像素则不读其余字节。两项都通过后才按文件大小读入，并解码为边长 128 的缩略图。超限或解码失败时保留已解析的角色元数据，在详情区显示「未加载缩略图」或「缩略图解码失败」，不把整卡视为失败。
+4. **取消**
+   - **问题**：`load` 在视图销毁时取消 `context`，但角色卡读取原先不观察该 `context`，离开页面后解压与缩略图读取仍会跑完。
+   - **处理**：`readCharacterCard` 接受 `load` 传入的 `context`，在进入读取、每个 PNG chunk 和缩略图读盘前检查取消；已取消时返回 `context.Canceled`。`load` 在投递结果前再次检查，取消后的错误不覆盖当前页。`resourcesPage` 与 `load` 的签名不变。
+5. **世界书 `entries` 双格式兼容**
    - **问题**：标准 SillyTavern/TT 世界书将 `entries` 存为对象映射（`{"0": {...}}`），部分导出文件或内嵌 `character_book` 将其存为数组（`[{...}]`），字段名亦存在 `key`/`keys`、`order`/`insertion_order`、`disable`/`enabled` 差异。
    - **处理**：校验文档必须为包含 `entries` 的 JSON 对象（与 TT `file_world_info_repository/document.rs` 一致），随后同时兼容对象与数组两种 `entries` 结构及常见别名字段，并按 `order`、`uid` 稳定排序。
-5. **OpenAI 预设 `prompt_order` 编排选择**
+6. **OpenAI 预设 `prompt_order` 编排选择**
    - **问题**：预设文件的 `prompt_order` 常同时包含 `character_id: 100000`（旧默认）与 `character_id: 100001`（当前默认）多组顺序。
    - **处理**：优先采用 `character_id == 100001` 编排顺序与启用状态，其次回退 `100000` 或首组编排，未出现在编排表中的白名单提示词按原始顺序追加。
 
@@ -61,4 +64,5 @@ cd native && GOSUMDB=sum.golang.org gofmt -w resources.go resources_ui.go resour
 测试全部使用 `t.TempDir()` 生成的临时真实 PNG/JSON，不读取本机真实用户目录：
 
 - `TestResourcesCatalogAndDecode`：验证世界书目录过滤、对象/数组 `entries` 解码、损坏文件报错；验证 OpenAI 预设白名单解码、编排排序与密钥/代理/脚本字段零泄露；验证角色卡 PNG 的 `zTXt`/`iTXt`/`tEXt` 解码、`ccv3` 优先于损坏的 `chara`、缩略图生成、无元数据及截断 PNG 报错。
+- `TestPNGMemoryBudgets`：用临时真实 PNG 验证解压后超过 32 MiB 的 `zTXt`/`iTXt` 返回可见错误；文件超过 32 MiB 或单边超过 4096 像素时仍展示角色元数据、不生成缩略图并显示原因；已取消的 `context` 使 `readCharacterCard` 返回 `context.Canceled`。
 - `TestResourcesPageUI`：基于 `ui.NewTester` 无窗驱动 `resourcesPage`，验证 150 条大世界书虚拟列表未全量渲染、左侧中文搜索与切换、条目正文复制、OpenAI 预设界面敏感信息零泄露、角色卡按需解码与开场白复制、窗口缩放（`860×560`）、暗色模式切换，以及全程结束后所有临时文件字节零变更。
