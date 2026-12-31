@@ -485,3 +485,115 @@ func TestResourcesPageUI(t *testing.T) {
 		}
 	}
 }
+
+func TestPNGKeywordPriority(t *testing.T) {
+	root := t.TempDir()
+	base := makeBasePNG(t)
+	payload := func(name string) string {
+		return `{"spec":"chara_card_v3","spec_version":"3.0","data":{"name":"` + name + `"}}`
+	}
+	first := injectChunksBeforeIEND(t, base,
+		makeTextChunk("CCV3", base64.StdEncoding.EncodeToString([]byte(payload("首块角色")))),
+		makePNGChunk("zTXt", []byte("ccv3\x00\x00corrupted-zlib")),
+		makeTextChunk("Chara", base64.StdEncoding.EncodeToString([]byte(payload("后续角色")))),
+	)
+	path := writeTempFile(t, root, "characters/首块.png", first)
+	card, err := readCharacterCard(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if card.Name != "首块角色" {
+		t.Fatalf("后续块覆盖了首块 ccv3：%q", card.Name)
+	}
+
+	broken := injectChunksBeforeIEND(t, base,
+		makePNGChunk("zTXt", []byte("ccv3\x00\x00corrupted-zlib")),
+		makeTextChunk("chara", base64.StdEncoding.EncodeToString([]byte(payload("后续角色")))),
+	)
+	brokenPath := writeTempFile(t, root, "characters/首块损坏.png", broken)
+	if _, err := readCharacterCard(context.Background(), brokenPath); err == nil {
+		t.Fatal("首块 ccv3 损坏时不应回退到后续 chara")
+	}
+}
+
+func TestWorldBookRowKeys(t *testing.T) {
+	root := t.TempDir()
+	objectPath := writeTempFile(t, root, "worlds/无uid.json", []byte(`{
+		"name": "边境",
+		"entries": {
+			"北境": {"comment": "北境备注", "content": "北"},
+			"南境": {"comment": "南境备注", "content": "南"}
+		}
+	}`))
+	book, err := readWorldBook(objectPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(book.Entries) != 2 {
+		t.Fatalf("无 uid 世界书条目数 = %d", len(book.Entries))
+	}
+	got := map[string]worldEntry{}
+	for _, e := range book.Entries {
+		if e.UID != 0 {
+			t.Fatalf("非数字键被写入 UID：%+v", e)
+		}
+		got[e.RowKey] = e
+	}
+	if got["北境"].Comment != "北境备注" || got["南境"].Comment != "南境备注" {
+		t.Fatalf("行键未保留对象键：%+v", book.Entries)
+	}
+	showWorld := func(book *worldBook, texts ...string) {
+		t.Helper()
+		w := ui.NewTester(func() { renderWorldBook(book) }, 860, 560)
+		defer w.Close()
+		for _, text := range texts {
+			waitFor(t, w, text)
+		}
+	}
+	showWorld(book, "北境备注", "南境备注")
+
+	arrayPath := writeTempFile(t, root, "worlds/重复uid.json", []byte(`{
+		"entries": [
+			{"uid": 7, "comment": "甲备注", "content": "甲"},
+			{"uid": 7, "comment": "乙备注", "content": "乙"}
+		]
+	}`))
+	arrayBook, err := readWorldBook(arrayPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(arrayBook.Entries) != 2 || arrayBook.Entries[0].RowKey != "0" || arrayBook.Entries[1].RowKey != "1" {
+		t.Fatalf("数组行键 = %+v", arrayBook.Entries)
+	}
+	for _, e := range arrayBook.Entries {
+		if e.UID != 7 {
+			t.Fatalf("重复 UID 被改写：%+v", e)
+		}
+	}
+	showWorld(arrayBook, "甲备注", "乙备注")
+}
+
+func TestPresetModelFallback(t *testing.T) {
+	root := t.TempDir()
+	cases := []struct {
+		file string
+		body string
+		want string
+	}{
+		{"仅vertex.json", `{"vertexai_model":"gemini-vertex"}`, "gemini-vertex"},
+		{"openai优先.json", `{"openai_model":"gpt-test","vertexai_model":"gemini-vertex"}`, "gpt-test"},
+		{"claude优先.json", `{"claude_model":"claude-test","vertexai_model":"gemini-vertex"}`, "claude-test"},
+		{"google优先.json", `{"google_model":"gemini-google","vertexai_model":"gemini-vertex"}`, "gemini-google"},
+		{"vertex先于openrouter.json", `{"vertexai_model":"gemini-vertex","openrouter_model":"or-test"}`, "gemini-vertex"},
+	}
+	for _, tc := range cases {
+		path := writeTempFile(t, root, filepath.Join("OpenAI Settings", tc.file), []byte(tc.body))
+		preset, err := readOpenAIPreset(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if preset.Model != tc.want {
+			t.Fatalf("%s 模型 = %q，期望 %q", tc.file, preset.Model, tc.want)
+		}
+	}
+}

@@ -37,9 +37,9 @@ OpenAI 预设采用强类型结构体 `openAIPresetWhitelist` 反序列化，未
 1. **PNG Chunk 跳过、截断校验与解压上限**
    - **问题**：角色卡 PNG 可能包含数 MB 像素数据（`IDAT`），且 POSIX `Seek` 允许偏移超过文件尾而不返回错误，若直接跳过 `IDAT` 长度而不校验文件总大小，会漏报截断的 PNG 文件。`zTXt` / `iTXt` 若只限制压缩块为 32 MiB，解压结果仍可放大到远超该上限。
    - **处理**：打开文件后先通过 `Stat` 获取 `fileSize`，逐 chunk 校验 `pos + length + 4 <= fileSize`；非文本块直接 `Seek` 跳过。`tEXt`、`zTXt`、`iTXt` 的压缩块上限为 32 MiB。`zTXt` 与压缩 `iTXt` 的解压结果也不得超过 32 MiB，超出时停止继续读取并返回错误，由 `load` 在详情区显示该错误。未压缩文本不再二次限制。
-2. **`ccv3` 优先于 `chara` 且隔离损坏旧块**
-   - **问题**：TT `png_card_metadata.rs` 中，部分导出卡片同时携带 V3（`ccv3`）与 V2（`chara`）块，且可能出现 `ccv3` 有效而后续 `chara` 损坏的情况。
-   - **处理**：解析器记录 `ccv3` 后跳过后续 `chara` 块的解压与解码，保证与 TT `read_preferred_text_chunk` 的优先级一致；当 `ccv3` 与 `chara` 均缺失、Base64 非法或 JSON 损坏时直接报错，不输出半残结果。
+2. **第一块 `ccv3` 即采用**
+   - **问题**：TT `png_metadata.rs` 的 `read_preferred_text_chunk` 按调用方给出的关键字顺序选择文本块。`png_card_metadata.rs` 传入 `ccv3`、`chara`。关键字比较只折叠 ASCII 大小写。更高优先级的块一旦解析成功就返回；解析失败则整次读取失败，不继续查找后面的块。同级或更低优先级的后续块不再解析。
+   - **处理**：关键字与 `ccv3`、`chara` 做 ASCII 大小写不敏感比较，块类型仍区分大小写。第一块 `ccv3` 文本解析成功后停止读取，后续同名块或 `chara` 不得覆盖，其损坏也不得阻断。第一块已匹配关键字解析失败（包括解压失败）时整卡失败，不回退到后面的有效块。Base64 或 JSON 失败同样整卡失败。解压结果仍不得超过 32 MiB。
 3. **缩略图读取与解码预算**
    - **问题**：选中角色卡后若先 `os.ReadFile` 整张 PNG，再交给 `ui.DecodeBitmapScaled`，流式跳过 `IDAT` 的元数据路径不再构成内存边界。交错或少位深 PNG 会回退到整图解码。
    - **处理**：元数据解析成功后才处理缩略图。先 `Stat`：文件大于 32 MiB 则不读像素。未超限时只解析 `IHDR`；单边大于 4096 像素则不读其余字节。两项都通过后才按文件大小读入，并解码为边长 128 的缩略图。超限或解码失败时保留已解析的角色元数据，在详情区显示「未加载缩略图」或「缩略图解码失败」，不把整卡视为失败。
@@ -48,10 +48,13 @@ OpenAI 预设采用强类型结构体 `openAIPresetWhitelist` 反序列化，未
    - **处理**：`readCharacterCard` 接受 `load` 传入的 `context`，在进入读取、每个 PNG chunk 和缩略图读盘前检查取消；已取消时返回 `context.Canceled`。`load` 在投递结果前再次检查，取消后的错误不覆盖当前页。`resourcesPage` 与 `load` 的签名不变。
 5. **世界书 `entries` 双格式兼容**
    - **问题**：标准 SillyTavern/TT 世界书将 `entries` 存为对象映射（`{"0": {...}}`），部分导出文件或内嵌 `character_book` 将其存为数组（`[{...}]`），字段名亦存在 `key`/`keys`、`order`/`insertion_order`、`disable`/`enabled` 差异。
-   - **处理**：校验文档必须为包含 `entries` 的 JSON 对象（与 TT `file_world_info_repository/document.rs` 一致），随后同时兼容对象与数组两种 `entries` 结构及常见别名字段，并按 `order`、`uid` 稳定排序。
+   - **处理**：校验文档必须为包含 `entries` 的 JSON 对象（与 TT `file_world_info_repository/document.rs` 一致），随后同时兼容对象与数组两种 `entries` 结构及常见别名字段，并按 `order`、`uid` 稳定排序。对象键或数组下标同时作为虚拟列表行键。该键在同一世界书内唯一；条目没有 uid、对象键不是数字，或若干条目 uid 相同，都不会合并成一行。界面仍展示原始 uid，不用行键改写它。
 6. **OpenAI 预设 `prompt_order` 编排选择**
    - **问题**：预设文件的 `prompt_order` 常同时包含 `character_id: 100000`（旧默认）与 `character_id: 100001`（当前默认）多组顺序。
    - **处理**：优先采用 `character_id == 100001` 编排顺序与启用状态，其次回退 `100000` 或首组编排，未出现在编排表中的白名单提示词按原始顺序追加。
+7. **无来源时的模型回退**
+   - **问题**：`chat_completion_source` 缺失或不是 claude、makersuite、vertexai、mistralai、openrouter、minimax 时，回退列表原先含 claude、google、openrouter、mistral、minimax，不含 `vertexai_model`。
+   - **处理**：明确来源仍只读对应模型字段。无明确来源时先用非空 `openai_model`，再按 claude、google、vertexai、openrouter、mistral、minimax 取第一个非空值。已有字段的相对顺序不变。
 
 ## 5. 验证命令与测试覆盖
 
@@ -65,4 +68,7 @@ cd native && GOSUMDB=sum.golang.org gofmt -w resources.go resources_ui.go resour
 
 - `TestResourcesCatalogAndDecode`：验证世界书目录过滤、对象/数组 `entries` 解码、损坏文件报错；验证 OpenAI 预设白名单解码、编排排序与密钥/代理/脚本字段零泄露，并确认 `wrap_in_quotes: false`、`names_behavior: 0`、`max_context_unlocked: true` 进入参数，缺省这三项时不进入参数；验证角色卡 PNG 的 `zTXt`/`iTXt`/`tEXt` 解码、`ccv3` 优先于损坏的 `chara`、缩略图生成、无元数据及截断 PNG 报错。
 - `TestPNGMemoryBudgets`：用临时真实 PNG 验证解压后超过 32 MiB 的 `zTXt`/`iTXt` 返回可见错误；文件超过 32 MiB 或单边超过 4096 像素时仍展示角色元数据、不生成缩略图并显示原因；已取消的 `context` 使 `readCharacterCard` 返回 `context.Canceled`。
+- `TestPNGKeywordPriority`：第一块 ASCII 大写 `CCV3` 解析成功后，后续损坏的 `ccv3` 与另一名称的 `Chara` 不覆盖、不报错；第一块 `ccv3` 解压失败时，后面的有效 `chara` 不能使整卡成功。
+- `TestWorldBookRowKeys`：对象键不是数字且没有 uid 时，UID 保持 0，行键为对象键；数组中两条 `uid` 同为 7 时，UID 保持 7，行键为下标。无窗界面中两则备注都可见。
+- `TestPresetModelFallback`：无来源时只含 `vertexai_model` 会选中它；同时有 `openai_model`、`claude_model` 或 `google_model` 时仍选原有更前的字段；`vertexai_model` 先于 `openrouter_model`。
 - `TestResourcesPageUI`：基于 `ui.NewTester` 无窗驱动 `resourcesPage`，验证 150 条大世界书虚拟列表未全量渲染、左侧中文搜索与切换、条目正文复制、OpenAI 预设界面展示引号包裹、名称行为与解锁上下文且敏感信息零泄露、角色卡按需解码与开场白复制、窗口缩放（`860×560`）、暗色模式切换，以及全程结束后所有临时文件字节零变更。

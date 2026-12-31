@@ -169,7 +169,7 @@ func renderWorldBook(book *worldBook) {
 		notice("该世界书暂无条目")
 		return
 	}
-	ui.List(filtered, func(e worldEntry) int { return e.UID }, func(e worldEntry, _ ui.ListRow) {
+	ui.List(filtered, func(e worldEntry) string { return e.RowKey }, func(e worldEntry, _ ui.ListRow) {
 		heading := strings.TrimSpace(e.Comment)
 		if heading == "" {
 			heading = fmt.Sprintf("条目 #%d", e.UID)

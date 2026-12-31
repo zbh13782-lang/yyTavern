@@ -44,6 +44,7 @@ type worldBook struct {
 
 type worldEntry struct {
 	UID         int
+	RowKey      string
 	Comment     string
 	Keys        []string
 	Secondary   []string
@@ -279,6 +280,7 @@ func decodeWorldEntry(fallbackKey string, m map[string]any) worldEntry {
 	prob, hasProb := asInt(m["probability"])
 	return worldEntry{
 		UID:         uid,
+		RowKey:      fallbackKey,
 		Comment:     asString(m["comment"]),
 		Keys:        keys,
 		Secondary:   secondary,
@@ -491,7 +493,7 @@ func pickPresetModel(wl *openAIPresetWhitelist) string {
 		if wl.OpenAIModel != "" {
 			return wl.OpenAIModel
 		}
-		for _, m := range []string{wl.ClaudeModel, wl.GoogleModel, wl.OpenRouterModel, wl.MistralModel, wl.MiniMaxModel} {
+		for _, m := range []string{wl.ClaudeModel, wl.GoogleModel, wl.VertexAIModel, wl.OpenRouterModel, wl.MistralModel, wl.MiniMaxModel} {
 			if m != "" {
 				return m
 			}
@@ -727,9 +729,10 @@ func readPNGCharacterJSON(ctx context.Context, path string) ([]byte, error) {
 		return nil, errors.New("无效的 PNG 文件签名")
 	}
 
-	var v3Raw, v2Raw string
-	var hasV3, hasV2 bool
 	var header [8]byte
+	encoded := ""
+	found := false
+	selectedRank := 2
 	pos := int64(len(sig))
 
 	for {
@@ -779,36 +782,53 @@ func readPNGCharacterJSON(ctx context.Context, path string) ([]byte, error) {
 		if !ok {
 			continue
 		}
-		if kw != "ccv3" && kw != "chara" {
-			continue
-		}
-		// 已取得有效 ccv3 时忽略后续 chara，防止损坏的旧块使有效 V3 卡片失败。
-		if kw == "chara" && hasV3 {
+		rank, matched := characterKeywordRank(kw)
+		if !matched || rank >= selectedRank {
 			continue
 		}
 		text, err := decodePNGTextChunk(chunkType, data)
 		if err != nil {
 			return nil, err
 		}
-		if kw == "ccv3" {
-			v3Raw = text
-			hasV3 = true
-		} else if kw == "chara" && !hasV2 {
-			v2Raw = text
-			hasV2 = true
+		encoded = text
+		found = true
+		if rank == 0 {
+			break
 		}
+		selectedRank = rank
 	}
 
-	encoded := ""
-	switch {
-	case hasV3:
-		encoded = v3Raw
-	case hasV2:
-		encoded = v2Raw
-	default:
+	if !found {
 		return nil, errors.New("PNG 元数据中未包含角色卡信息（ccv3/chara）")
 	}
 	return decodeCardBase64(encoded)
+}
+
+func characterKeywordRank(keyword string) (int, bool) {
+	switch {
+	case asciiEqualFold(keyword, "ccv3"):
+		return 0, true
+	case asciiEqualFold(keyword, "chara"):
+		return 1, true
+	default:
+		return 0, false
+	}
+}
+
+func asciiEqualFold(value, lower string) bool {
+	if len(value) != len(lower) {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lower[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func peekPNGTextKeyword(data []byte) (string, bool) {
