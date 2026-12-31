@@ -76,3 +76,11 @@ cd native && GOSUMDB=sum.golang.org gofmt -w navigation.go navigation_test.go &&
 `9929cfc` 之后，`newMessageSurface` 只存在于 `native/surface.go`。`reader.go`、`navigation.go`、`library.go` 都没有调用它。阅读器仍使用原有消息列表。消息行尚未接线。
 
 `cd native && GOSUMDB=sum.golang.org go vet ./...` 无输出。`go test -count=1 ./...` 结果为 `ok yytavern 1.724s`。`TestSurfaceRows`、`TestSurfaceLongText`、`TestSurfaceTextParts` 随包测试运行。本轮没有改 `reader.go` 或其他源码。
+
+## 应用包
+
+默认 `stable` 的 rustc 1.94.1 不满足 `yy-history` 要求的 rustc 1.95。本次构建在命令里指定已安装的 `RUSTUP_TOOLCHAIN=nightly-2026-11-08`（rustc 1.102.0-nightly），没有改默认工具链。
+
+`make -C native app check` 完成。`history` 使用已有 release 构建。`app` 写入 `native/dist/yyTavern.app`。`codesign --verify --deep --strict` 退出码 0。包标识 `local.yytavern.reader`，`Signature=adhoc`，`TeamIdentifier=not set`。同目录 `yy-history` 也是 ad-hoc。随后 `go vet ./...` 无输出，`go test -count=1 ./...` 为 `ok yytavern 1.427s`。
+
+隔离启动使用空临时目录，命令为 `native/dist/yyTavern.app/Contents/MacOS/yyTavern -data` 该目录。3 秒后进程仍在，stderr 为 0 字节。随后结束该进程。未读取正式用户目录。
