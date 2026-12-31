@@ -1,0 +1,64 @@
+# yyTavern 资源库只读浏览设计与边界
+
+本文档记录 `native/resources.go`、`native/resources_ui.go` 与 `native/resources_test.go` 的实现边界、TT 数据格式对照、安全白名单、踩坑记录与验证方式。
+
+## 1. 集成入口与目录对照
+
+资源库页在 `native` 包 `main` 中提供 `func resourcesPage(root string)`，由集成层挂入顶层导航，参数 `root` 为 TauriTavern 的 `default-user` 目录路径。
+
+目录与文件扩展名对照 TT 源码（`tt-domain/src/models/user_directory.rs`、`preset.rs`、`file_world_info_repository.rs`、`file_character_repository/shallow_index.rs`）：
+
+| 资源类型 | 相对目录 | 匹配文件 | 扫描深度 |
+| --- | --- | --- | --- |
+| 世界书（World Info） | `worlds/` | 常规 `.json` 文件 | 单层，跳过隐藏文件与子目录 |
+| OpenAI 预设（OpenAI Settings） | `OpenAI Settings/` | 常规 `.json` 文件 | 单层，跳过隐藏文件与子目录 |
+| 角色卡（Characters） | `characters/` | 常规 `.png` 文件 | 单层，跳过隐藏文件与立绘子目录 |
+
+目录不存在时返回空列表并在界面提示，不报错也不创建目录。列表按文件修改时间倒序排列，同时间戳按文件名升序。
+
+## 2. 按需加载与渲染策略
+
+- **目录扫描阶段**：仅调用 `os.ReadDir` 读取文件名、修改时间与字节数，不读取 JSON/PNG 文件内容，也不解码图片像素。
+- **详情按需解码**：仅在左侧列表选中单项后，通过 `load` 在后台协程异步解码该单个文件。
+- **虚拟列表渲染**：左侧资源列表、世界书条目列表、OpenAI 预设提示词列表与角色卡正文区块均使用 `ui.List` 按需挂载可见项，避免百条以上条目或大角色卡全量渲染。
+- **中文搜索**：左侧支持按资源名称进行不区分大小写的中文子串筛选；右侧详情支持在世界书条目（备注、主/次关键词、正文）、预设提示词（名称、标识、正文）及角色卡正文区块内按中文子串实时筛选。
+- **严格只读**：所有路径仅执行文件读取，不写回磁盘、不生成缓存文件、不修改原文件时间戳或内容。
+
+## 3. 安全边界与 OpenAI 预设白名单
+
+OpenAI 预设采用强类型结构体 `openAIPresetWhitelist` 反序列化，未知键在 JSON 解码阶段直接丢弃，不进入内存模型与界面渲染：
+
+- **允许展示的采样与模型参数**：`chat_completion_source`、`openai_model`、`claude_model`、`google_model`、`vertexai_model`、`mistralai_model`、`openrouter_model`、`minimax_model`、`openai_max_context`、`openai_max_tokens`、`temperature`、`top_p`、`top_k`、`top_a`、`min_p`、`frequency_penalty`、`presence_penalty`、`repetition_penalty`、`stream_openai`、`wrap_in_quotes`、`names_behavior`、`max_context_unlocked`、`bias_preset_selected`。
+- **允许展示的纯文本模板与提示词**：`wi_format`、`scenario_format`、`personality_format`、`impersonation_prompt`、`new_chat_prompt`、`new_group_chat_prompt`、`new_example_chat_prompt`、`continue_nudge_prompt`、`group_nudge_prompt`、`send_if_empty`，以及 `prompts` 白名单子字段（`identifier`、`name`、`role`、`content`、`marker`、`enabled`、`injection_position`、`injection_depth`）和 `prompt_order`。
+- **禁止展示与执行**：`api_key`、`proxy_password`、`reverse_proxy`、`custom_url`、`custom_include_headers`、`custom_include_body`、`custom_exclude_body` 及一切未知扩展/脚本字段均不反序列化、不展示；所有文本以只读 `ui.Text` 呈现，不执行任何脚本或正则。
+
+## 4. 数据边界与踩坑记录
+
+1. **PNG Chunk 跳过与截断校验**
+   - **问题**：角色卡 PNG 可能包含数 MB 像素数据（`IDAT`），且 POSIX `Seek` 允许偏移超过文件尾而不返回错误，若直接跳过 `IDAT` 长度而不校验文件总大小，会漏报截断的 PNG 文件。
+   - **处理**：打开文件后先通过 `Stat` 获取 `fileSize`，逐 chunk 校验 `pos + length + 4 <= fileSize`；非文本块直接 `Seek` 跳过，仅读取 `tEXt`、`zTXt`、`iTXt` 块并限制单文本块上限 32 MiB。
+2. **`ccv3` 优先于 `chara` 且隔离损坏旧块**
+   - **问题**：TT `png_card_metadata.rs` 中，部分导出卡片同时携带 V3（`ccv3`）与 V2（`chara`）块，且可能出现 `ccv3` 有效而后续 `chara` 损坏的情况。
+   - **处理**：解析器记录 `ccv3` 后跳过后续 `chara` 块的解压与解码，保证与 TT 行为一致；当 `ccv3` 与 `chara` 均缺失、Base64 非法或 JSON 损坏时直接报错，不输出半残结果。
+3. **缩略图按需解码与降级边界**
+   - **问题**：角色卡列表若提前解码所有 PNG 像素会导致显著内存与首屏开销。
+   - **处理**：仅在选中单张角色卡后调用 MyGo 内置 `ui.DecodeBitmapScaled(raw, 128)` 生成缩略图；若某张卡片文本元数据有效但图像像素异常，保留元数据展示而不阻断浏览。
+4. **世界书 `entries` 双格式兼容**
+   - **问题**：标准 SillyTavern/TT 世界书将 `entries` 存为对象映射（`{"0": {...}}`），部分导出文件或内嵌 `character_book` 将其存为数组（`[{...}]`），字段名亦存在 `key`/`keys`、`order`/`insertion_order`、`disable`/`enabled` 差异。
+   - **处理**：校验文档必须为包含 `entries` 的 JSON 对象（与 TT `file_world_info_repository/document.rs` 一致），随后同时兼容对象与数组两种 `entries` 结构及常见别名字段，并按 `order`、`uid` 稳定排序。
+5. **OpenAI 预设 `prompt_order` 编排选择**
+   - **问题**：预设文件的 `prompt_order` 常同时包含 `character_id: 100000`（旧默认）与 `character_id: 100001`（当前默认）多组顺序。
+   - **处理**：优先采用 `character_id == 100001` 编排顺序与启用状态，其次回退 `100000` 或首组编排，未出现在编排表中的白名单提示词按原始顺序追加。
+
+## 5. 验证命令与测试覆盖
+
+在工作树根目录执行：
+
+```bash
+cd native && GOSUMDB=sum.golang.org gofmt -w resources.go resources_ui.go resources_test.go && GOSUMDB=sum.golang.org go vet ./... && GOSUMDB=sum.golang.org go test -count=1 ./...
+```
+
+测试全部使用 `t.TempDir()` 生成的临时真实 PNG/JSON，不读取本机真实用户目录：
+
+- `TestResourcesCatalogAndDecode`：验证世界书目录过滤、对象/数组 `entries` 解码、损坏文件报错；验证 OpenAI 预设白名单解码、编排排序与密钥/代理/脚本字段零泄露；验证角色卡 PNG 的 `zTXt`/`iTXt`/`tEXt` 解码、`ccv3` 优先于损坏的 `chara`、缩略图生成、无元数据及截断 PNG 报错。
+- `TestResourcesPageUI`：基于 `ui.NewTester` 无窗驱动 `resourcesPage`，验证 150 条大世界书虚拟列表未全量渲染、左侧中文搜索与切换、条目正文复制、OpenAI 预设界面敏感信息零泄露、角色卡按需解码与开场白复制、窗口缩放（`860×560`）、暗色模式切换，以及全程结束后所有临时文件字节零变更。
