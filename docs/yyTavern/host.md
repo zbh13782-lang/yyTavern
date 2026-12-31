@@ -1,6 +1,6 @@
 # TT 宿主与 yyTavern 子进程
 
-协议以 `1616618` 的 `docs/yyTavern/protocol.md` 第 11 节为准。本文只记录 Rust 父端的落点。
+协议以 `1616618` 的 `docs/yyTavern/protocol.md` 第 11 节为准。本文只记录 Rust 父端的落点。`protocol.md` 未改。
 
 ## 位置
 
@@ -26,13 +26,19 @@
 
 父只在持有页面投影且当前没有在途 `snapshot` 时写出 `snapshot`。`handle` 在该次订阅的第一帧 `snapshot` 写出时分配，形如 `h-1`。`seq` 每次 `subscribe` 之后从 1 连续增加，只有实际写出的 `snapshot` 占用序号。
 
-同一连接上，同一个 `target`（`kind`、`id`、`chatId`）第一次写出时分配 `epoch`，从 1 递增。此后该目标的 `snapshot` 沿用这个 `epoch`，包括 `end` 之后的新订阅。`revision` 在该 `epoch` 上严格递增。新订阅使用新的 `handle`，`seq` 重新从 1 开始。
+同一连接上，同一个 `target`（`kind`、`id`、`chatId`）第一次写出时分配 `epoch`，从 1 递增。此后该目标的 `snapshot` 沿用这个 `epoch`，包括 `end` 之后的新订阅。`revision` 在该 `epoch` 上严格递增。新订阅使用新的 `handle`，`seq` 重新从 1 开始。离开或重载丢掉尚未写出的投影，不擦除这张 `epoch` 表。
 
 同一时刻只有一帧 `snapshot` 在途。等待 `ack` 期间，同一目标的新投影只保留最后一帧，`ack` 到达后写出。`revision` 与 `seq` 各增加 1，`epoch` 不变。目标变化时立即写 `end`，`reason` 为 `changed`，不等待在途 `ack`；新投影留到下一次 `subscribe` 再写成 `snapshot`。
 
 `end.seq` 是最后一帧已写出 `snapshot.seq` 加 1。还没有 `handle` 时不写 `end`。写出 `end` 之后不再对该 `handle` 写 `snapshot`。旧 `handle` 上迟到的、格式合法的 `ack` 与 `cancel` 忽略。格式不合法的帧仍然关闭连接。
 
-`projection` 为 `null` 表示离开。已有 `handle` 时写 `reason` 为 `closed` 的 `end`。页面上报的未声明字段、越界、路径和错误枚举只拒绝这一次上报，不写帧，命令不返回 `true`，连接保持。管道上的非法帧、半行、坏 UTF-8、超长行、错误方向和在途 `ack` 错配则关闭连接并清空这一连接的协议状态，不补 `end`。
+`projection` 为 `null`，以及主窗口 `PageLoadEvent::Started`，都按离开处理。已有 `handle` 时写 `reason` 为 `changed` 的 `end`，并丢掉尚未写出的投影。下一次 `subscribe` 不收到旧行，只等待之后新到的投影。还没有 `handle` 时不写 `end`。
+
+用户 `cancel` 写 `cancelled`。进程 `Exit` 写 `closed`。这两条结束之后，父端在下一次 `subscribe` 并且又有新投影之前不再写 `snapshot`。只有 `changed` 允许子进程自动再 `subscribe`。
+
+页面上报的未声明字段、越界、路径和错误枚举只拒绝这一次上报，不写帧，命令不返回 `true`，连接保持。管道上的非法帧、半行、坏 UTF-8、超长行、错误方向和在途 `ack` 错配则关闭连接并清空这一连接的协议状态，不补 `end`。
+
+`snapshot` 写出之后，10 秒内没有配上的 `ack`，父端关闭连接，不补 `end`。之后的 `yy_publish_projection` 返回错误。测试可以传入更短的时限。管道写满时，退出仍尝试写 `closed`；这一写完不成就关掉管道并结束子进程，不等待 `ack`。
 
 `target` 的 `id` 与 `chatId` 必须非空。出现 `/`、`\`、以 `~` 开头，或以盘符 `C:` 这种形式开头，视为路径，拒绝。
 
@@ -53,15 +59,23 @@
 
 ## 收尾
 
-主窗口 `PageLoadEvent::Started` 时，若这一连接已经有 `handle`，父写 `end`，`reason` 为 `closed`，并清掉尚未写出的投影。还没有 `handle` 时不写 `end`。
+主窗口 `PageLoadEvent::Started` 走与 `projection == null` 相同的离开：已有 `handle` 时写 `changed`，并清掉尚未写出的投影。还没有 `handle` 时不写 `end`。
 
-进程 `Exit` 时，若管道仍可写且已有 `handle`，先写 `closed`，再关掉管道并结束子进程。写不出时直接结束，不补帧。
+进程 `Exit` 时，若管道仍可写且已有 `handle`，先写 `closed`，再关掉管道并结束子进程。写不出时直接结束，不补帧。管道里还有未写完的字节时同样结束，不等待 `ack`。
 
-请 Codex 决策：重载按页面离开处理，使用 `closed`。协议规定只有 `changed` 会使子进程自动再 `subscribe`，因此 WebView 重载之后，子进程会清空界面并停在未订阅状态，直到它自己再发 `subscribe`。若重载后要自动恢复画面，父端应改为写 `changed`，或结束并重新启动 `yyTavern`。当前实现没有改协议字面。
+## 同目录验收
+
+显式运行：
+
+`cargo run --manifest-path src-tauri/Cargo.toml -p yy-native-reader --bin yy-native-reader-accept`
+
+验收程序与 `yyTavern` 必须在同一目录。它只启动这个同目录程序，参数只有 `--tt-stdio`，并写入两份合成投影，目标是 `角色甲` / `聊天一`。中间用 `projection == null` 写 `changed`。两份 `snapshot` 都要被 `ack`。同目录没有 `yyTavern`，或子进程没有按协议 `ack`，进程以非 0 退出。
+
+当前 `native/main.go` 没有 `--tt-stdio`，默认 `-data` 指向用户目录并打开窗口。不要把现有界面程序放到验收程序旁边，也不要改用它来跑这一命令。
 
 ## 范围外
 
-协议第 7 节没有 `ack` 超时。这一版不另加超时关闭，也不做超时配置。父端一直等到 `ack`、`cancel`、断开或非法帧。
+协议第 7 节没有 `ack` 超时这一项。父端仍按上面的时限关闭连接。
 
 不扫描 `text` 里的脚本。静态文本由页面侧保证。
 
