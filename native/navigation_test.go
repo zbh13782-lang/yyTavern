@@ -110,15 +110,25 @@ func TestNavigationKeepsPages(t *testing.T) {
 			t.Fatalf("插件页出现 %s", marker)
 		}
 	}
+	refusal := "当前不是标准默认目录，未启动已安装的 TauriTavern"
+	beforeRefusal := exactCount(w, refusal)
 	click("打开原版扩展环境")
-	waitFor(t, w, "当前数据目录不是已安装 TauriTavern 的 default-user，未打开正式库")
+	waitFor(t, w, refusal)
+	if exactCount(w, refusal) != beforeRefusal+1 {
+		t.Fatalf("点击后拒绝文案数量 %d", exactCount(w, refusal))
+	}
+	if w.HasText("已请求打开 com.tauritavern.client") {
+		t.Fatal("临时目录触发了打开正式应用")
+	}
 	click("会话")
 	waitFor(t, w, "40 条消息")
 	if !w.HasExactText("首段标记") || w.HasExactText("导航扩展") {
 		t.Fatal("从插件页返回会话后状态未保留")
 	}
 	click("插件")
-	waitFor(t, w, "当前数据目录不是已安装 TauriTavern 的 default-user，未打开正式库")
+	if exactCount(w, refusal) != beforeRefusal+1 {
+		t.Fatal("返回插件页后拒绝文案未保留")
+	}
 	if !w.HasExactText("导航扩展") || !w.HasExactText("3.1.0") {
 		t.Fatal("返回插件页后清单未保留")
 	}
