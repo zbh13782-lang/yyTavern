@@ -1,8 +1,10 @@
-# TauriTavern 项目文档
+# 文档
 
-TauriTavern 保留 SillyTavern 的前端体验与扩展生态，用 Tauri 和 Rust 后端提供本地存储、模型调用及平台能力。
+yyTavern 的迁移决策、架构边界与当前进度以 [yyTavern](yyTavern/README.md) 为唯一入口。本页不复制那些事实。
 
-## 开始阅读
+下面索引本仓库仍在使用的 TauriTavern 宿主文档，涵盖 WebView、插件、数据布局、权限与平台契约。宿主安装包的检测与发布说明在 [更新渠道](CurrentState/UpdateChannels.md)、[Linux 分发](CurrentState/LinuxRepository.md) 与 [Windows 分发](CurrentState/WindowsDistribution.md)；安装来源是上游 TauriTavern 的 Release 与软件源。yyTavern 原生界面的构建记录在 yyTavern 文档中。
+
+## 上游参考
 
 先看 [项目哲学](../CONTRIBUTING.md#项目哲学)，了解项目如何处理兼容性、复杂度和维护成本。随后按工作方向选择入口：
 
@@ -22,4 +24,4 @@ Agent 文档从文件、工作区、循环和日志讲起，再说明多 Agent �
 
 ## 维护文档
 
-每个主题保留一个主要入口，正文说明用途、工作方式和源码位置。接口用法放在 API 文档，字段与默认值引用源码。行为变化时更新所属主题，删除已经过时的说明。
+每个主题保留一个主要入口，正文说明用途、工作方式和源码位置。接口用法放在 API 文档，字段与默认值引用源码。行为变化时更新所属主题，删除已经过时的说明。yyTavern 的进度只写在 `docs/yyTavern/`。
