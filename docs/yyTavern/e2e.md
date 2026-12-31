@@ -123,7 +123,7 @@ yy-stdio: 管道已关闭
 
 ## 完整 TT 隔离启动条件
 
-独立 bundle 标识、临时 portable 数据根、独立 WebView 存储、隔离浏览器缓存这四项没有同时成立。本节不编译 TT，不启动 `com.tauritavern.client`，也不启动覆盖标识后的包。
+独立 bundle 标识、临时 portable 数据根、独立 WebView 存储、隔离浏览器缓存这四项仍没有在一次启动里同时证实。WebView 接线已经写进 `create_main_window`。本节不编译 TT，不启动 `com.tauritavern.client`，也不启动覆盖标识后的包。
 
 ### 编译期覆盖
 
@@ -153,22 +153,15 @@ TAURITAVERN_SKIP_WEB_BUILD=1 node scripts/tauri-app.mjs build --bundles app --co
 
 ### WebView 存储与浏览器缓存
 
-`--config` 不能把这两项移出默认库。
+本地依赖支持 macOS 非持久库。`tauri` 2.12.3 `WebviewWindowBuilder::incognito` 的说明写明 macOS / iOS 使用 nonPersistent DataStore。`tauri-runtime-wry` 2.12.1 把 `webview_attributes.incognito` 传给 `WebViewBuilder::with_incognito`。wry 0.57.0 `src/wkwebview/mod.rs` 的匹配顺序是：`incognito == true` 时调用 `WKWebsiteDataStore::nonPersistentDataStore`，不看系统版本；仅在 `incognito == false` 且 macOS 14 及以上并给出 `data_store_identifier` 时才用 `dataStoreForIdentifier`；其余走 `defaultDataStore`。已有 `WKWebViewConfiguration` 时 wry 沿用该配置里的 data store，本仓库的建窗路径没有传入这种配置。
 
-`WindowConfig.data_store_identifier` 存在于 `tauri-utils` 2.10.1。`tauri-runtime` 2.12.1 `src/webview.rs` 的 `From<&WindowConfig> for WebviewAttributes` 不读取 `data_store_identifier`，也不读取 `data_directory`。`create_main_window` 通过 `WebviewWindowBuilder::from_config` 建窗，配置里的字段到不了 WKWebView。
+`WindowConfig.incognito` 会被 `From<&WindowConfig> for WebviewAttributes` 读入，默认 `false`。`--config` 对 `app.windows` 的数组合并是整表替换，不能只给主窗口补一个字段。popup 使用 `WebviewWindowBuilder::new`，不经过 `from_config`。因此不把 `incognito` 写进覆盖 JSON。
 
-wry 0.57.0 `src/wkwebview/mod.rs` 在未提供 `data_store_identifier` 时使用 `WKWebsiteDataStore::defaultDataStore`。`data_directory` 在 WKWebView 上不可用；`tauri` 2.12.3 把 `data_store_identifier` 标成这项的替代，且只在 macOS 14 及以上生效。
+`data_store_identifier` 不采用。`tauri-runtime` 2.12.1 的 `From<&WindowConfig>` 不读取该字段，也不读取 `data_directory`。即便改 builder 传入 16 字节 UUID，库也落在应用容器里，调用方不能把缓存指到临时目录。容器仍在用户主目录下。
 
-需要改的位置在 `src-tauri/crates/tauritavern/src/app/host/window.rs` 的 `create_main_window`。本线程不改这个文件。
+接线在 `src-tauri/crates/tauritavern/src/app/host/window.rs` 的 `create_main_window`。`use_non_persistent_webview` 只在编译进包的 `identifier` 等于 `com.tauritavern.e2e.isolated` 时为真。主窗口 builder 和 popup builder 在 `build()` 之前调用 `incognito(true)`。正式标识 `com.tauritavern.client` 不调用。没有另做测试专用二进制。
 
-1. 主窗口 builder 在 `build()` 之前调用 `data_store_identifier`。`build()` 在该函数第 125 行。
-2. 同函数第 93–100 行的 popup `WebviewWindowBuilder` 在 `build()` 之前做同样的调用。popup 不经过 `from_config`。
-
-参数是 16 字节 UUID。这个库按 UUID 放在应用容器里，调用方不能把缓存目录指到临时路径。浏览器缓存因此不能落到用户主目录之外。
-
-只更换 bundle 标识时，默认库不再使用 `com.tauritavern.client` 的容器，容器仍在用户目录。四项没有同时成立，所以不启动任何 TT 包。
-
-WebView 的调用应加在现有 `create_main_window`。不为这项再做一个测试专用二进制。
+这项接线还没有跑起来。非持久库不写磁盘；只换标识时默认库会改到 `com.tauritavern.e2e.isolated` 的容器，该容器仍在用户目录。所以仍然不启动任何 TT 包。
 
 ### 本轮预检
 
@@ -186,4 +179,17 @@ WebView 的调用应加在现有 `create_main_window`。不为这项再做一个
 
 `node --test --test-reporter tap tests/yy-native-e2e/precheck.mjs` 退出码 0。测试运行器把该文件计为 1 个通过项。输出里没有上面三行，`main` 没有执行。
 
-请 Codex 决策：是否由宿主线程修改上述两处 builder。在该改动进入可运行的包之前，本线程不把 TT 隔离标成完整，也不运行正式标识或覆盖标识。
+接线改动之后，`rustfmt --edition 2024 --check src-tauri/crates/tauritavern/src/app/host/window.rs` 退出码 0。`node scripts/check-rust-crate-boundaries.mjs` 退出码 0，输出为 clean。没有执行 `cargo test`、`pnpm run check` 或 Tauri 编译。
+
+### 主树集成后的启动预检
+
+本树不重复编译。主树合入 `window.rs` 的接线之后，用上面的最小编译命令和 `tests/yy-native-e2e/tauri.isolated.conf.json` 打出 `.app`，再把整个包复制到用户主目录之外的临时目录。`Contents/MacOS` 下不得有 `tauritavern-runtime.json`。对包内可执行文件设置 `TAURITAVERN_RUNTIME_MODE=portable`。不要就地运行 `src-tauri/target` 里的产物，不要使用 `com.tauritavern.client`，不要读或清理用户目录。
+
+启动后的核对：
+
+1. 临时包 `Info.plist` 的 `CFBundleIdentifier` 为 `com.tauritavern.e2e.isolated`。读的是这个包，不是用户目录里的配置。
+2. 进程参数不含用户主目录，也不含 `com.tauritavern.client`。
+3. `lsof -nP -Fn -p <pid>` 的打开路径不得位于用户主目录之下。正式容器和隔离标识自己的容器都算失败。`lsof` 只看见当时仍打开的 fd。
+4. 进程退出后删除临时包。不要清理 `~/Library`。
+
+`precheck.mjs` 只合并 JSON，看不见 WKWebView。不另写启动脚本，避免在未证实隔离时把启动做成可执行入口。非持久库是否生效，要等这次进程预检：打开路径落在用户目录时，隔离不成立。

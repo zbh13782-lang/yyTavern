@@ -46,6 +46,12 @@ pub(super) fn install_window_state_plugin(
     Ok(())
 }
 
+const ISOLATED_WEBVIEW_IDENTIFIER: &str = "com.tauritavern.e2e.isolated";
+
+fn use_non_persistent_webview(identifier: &str) -> bool {
+    identifier == ISOLATED_WEBVIEW_IDENTIFIER
+}
+
 pub(super) fn create_main_window(
     app: &mut tauri::App,
     host_resource_service: Arc<HostResourceService>,
@@ -60,6 +66,10 @@ pub(super) fn create_main_window(
         .iter()
         .find(|config| config.label == "main")
         .expect("Main window config with label 'main' is missing");
+    // `--config` replaces `app.windows` as a whole, and popups are not built
+    // from that config. The compiled identifier is the isolation fact. wry
+    // maps incognito to WKWebsiteDataStore::nonPersistentDataStore.
+    let non_persistent = use_non_persistent_webview(&app.config().identifier);
 
     let builder = tauri::webview::WebviewWindowBuilder::from_config(app.handle(), window_config)?
         .initialization_script(crate::platform::identity::initialization_script())
@@ -69,6 +79,11 @@ pub(super) fn create_main_window(
         .on_web_resource_request(move |request, response| {
             handle_tauri_web_resource_request(host_resource_service.as_ref(), &request, response);
         });
+    let builder = if non_persistent {
+        builder.incognito(true)
+    } else {
+        builder
+    };
 
     #[cfg(desktop)]
     let builder = {
@@ -90,14 +105,19 @@ pub(super) fn create_main_window(
                 let label = format!("popup-{}", uuid::Uuid::new_v4());
                 let title = url.host_str().unwrap_or("Authentication");
 
-                let window = tauri::WebviewWindowBuilder::new(
+                let popup = tauri::WebviewWindowBuilder::new(
                     &app_handle,
                     label,
                     tauri::WebviewUrl::External("about:blank".parse().expect("valid URL")),
                 )
                 .window_features(features)
-                .title(title)
-                .build();
+                .title(title);
+                let popup = if non_persistent {
+                    popup.incognito(true)
+                } else {
+                    popup
+                };
+                let window = popup.build();
 
                 return match window {
                     Ok(window) => tauri::webview::NewWindowResponse::Create { window },
