@@ -5,9 +5,35 @@ use serde_json::Value;
 
 #[cfg(all(unix, any(target_os = "macos", test)))]
 mod drive;
+#[cfg(all(unix, any(target_os = "macos", test)))]
 mod frame;
-mod model;
+#[cfg(all(unix, any(target_os = "macos", test)))]
 mod session;
+#[cfg(not(all(unix, any(target_os = "macos", test))))]
+mod drive {
+    use std::time::Duration;
+
+    use crate::model::{Projection, ReaderError};
+
+    pub(crate) struct Supervisor;
+
+    impl Supervisor {
+        pub(crate) fn request(&self, _projection: Option<Projection>) -> Result<(), ReaderError> {
+            Err(ReaderError::NotRunning)
+        }
+
+        pub(crate) fn wait_acked(
+            &self,
+            _count: u64,
+            _timeout: Duration,
+        ) -> Result<(), ReaderError> {
+            Err(ReaderError::Unsupported)
+        }
+
+        pub(crate) fn shutdown(&self) {}
+    }
+}
+mod model;
 
 pub use model::{ReaderError, RejectReason};
 

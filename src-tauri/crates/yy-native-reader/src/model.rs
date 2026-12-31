@@ -1,3 +1,5 @@
+#![cfg_attr(not(all(unix, any(target_os = "macos", test))), allow(dead_code))]
+
 use std::collections::HashMap;
 
 use serde::Serialize;
