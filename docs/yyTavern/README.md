@@ -94,9 +94,9 @@ TT 沿袭 SillyTavern 生态，第三方扩展高度依赖全局上下文与事�
 2. **Go 模块校验需显式设置 `GOSUMDB=sum.golang.org`**
    - **现象**：在部分网络或代理配置下，默认校验和数据库配置会导致依赖拉取或 `go test` 校验失败。
    - **处理**：在 `native/Makefile` 中通过 `export GOSUMDB ?= sum.golang.org` 固定默认值；直接执行 Go 命令时需显式传入 `GOSUMDB=sum.golang.org`。
-3. **Rust 工具链需锁定 `RUSTUP_TOOLCHAIN=nightly-2026-11-08`**
-   - **现象**：TT Rust workspace 使用 edition 2024 及对应 nightly 工具链特性，使用系统默认 stable 工具链构建 `yy-history` 会触发编译不兼容。
-   - **处理**：构建 Rust 只读助手时固定 `RUSTUP_TOOLCHAIN=nightly-2026-11-08`，并保持 `--locked` 以遵循 `src-tauri/Cargo.lock`。
+3. **Rust 最低工具链以 `src-tauri/Cargo.toml` 的 `rust-version = "1.95"` 为准**
+   - **现象**：workspace 要求 Rust 1.95，`yy-history` 使用 edition 2024。`native/Makefile` 不设置 `RUSTUP_TOOLCHAIN`。
+   - **处理**：按 `rust-version` 构建，并保持 `--locked` 以遵循 `src-tauri/Cargo.lock`。默认工具链无法编译时，本机验收使用过 `RUSTUP_TOOLCHAIN=nightly-2026-11-08`；该 nightly 只作为当时的本机验收方式。
 4. **`ui.Row` 交叉轴拉伸修复**
    - **现象**：主界面使用 `ui.Row()` 并排放置侧边栏、1px 分割线与右侧阅读列时，若未显式声明交叉轴拉伸，子列无法继承父容器高度，导致虚拟列表区域高度塌陷或无法正常滚动。
    - **处理**：在 `native/library.go` 中将公共填充样式定义为 `fill = s.Of(s.Grow(1), s.MinHeight(0), s.MinWidth(0))`，并在外层容器显式声明 `ui.Row().Style(fill, s.Align(s.Stretch))`，确保左右两栏与分割线均完整撑满窗口高度。
@@ -116,6 +116,6 @@ cd native && GOSUMDB=sum.golang.org go test -count=1 ./...
 
 完整构建与打包目标见 `native/Makefile`：
 
-- `make -C native history`：使用 `--locked --release` 编译 `yy-history`（需配置 `RUSTUP_TOOLCHAIN=nightly-2026-11-08`）。
+- `make -C native history`：使用 `--locked --release` 编译 `yy-history`。最低工具链是 `src-tauri/Cargo.toml` 的 `rust-version = "1.95"`。
 - `make -C native app`：构建并签名 `native/dist/yyTavern.app`。
 - `make -C native check`：编译助手并执行 `go vet ./...` 与 `go test -count=1 ./...`。
