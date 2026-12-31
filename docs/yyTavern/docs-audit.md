@@ -67,6 +67,21 @@ yyTavern 原生界面的构建记录在 `docs/yyTavern/README.md`。文档首页
 2. `docs/CurrentState/UpdateChannels.md` 建议在首段说明检测地址属于上游 `Darkatse/TauriTavern`，yyTavern 构建见 `docs/yyTavern/README.md`。该文件同样在技能镜像内，本线程未改。若允许更新镜像，应只运行 `pnpm run skills:tt-docs`，不要手改 `default/skills/tt-docs/`。
 3. `docs/yyTavern/README.md` 的 nightly 工具链与 `Cargo.toml` 的 `rust-version = "1.95"` 不一致。本线程不改该文件。
 
+## 已执行
+
+分支 `yy/macos`，未推送。
+
+| 提交 | 路径 |
+| --- | --- |
+| `aeab6cd92d8f07d4636b5ddbbe854a3811278fd4` | `docs/yyTavern/docs-audit.md` |
+| `9e838d2ec76aa5ab7ec50be0631e49f40b8d471e` | `docs/README.md` |
+| `8672d80dc1b0aa2d76621d04e323a9599b3dad53` | `docs/AndroidDevelopment.md` |
+| `9822165121c2a4c41f984c0224e8b2c7ec8143ee` | `docs/CurrentState/StartupOptimization.md` |
+| `da8fdb7e7286a48f9c9e206276ca396546f0e4fa` | `docs/CurrentState/LinuxRepository.md` |
+| `06cc76c418c9cdff905b8142ddc75e7c7a77772e` | `docs/CurrentState/WindowsDistribution.md` |
+
+执行后，`docs/` 内唯一剩下的失效文档入口是 `CurrentState/DataDirectorySelection.md` 指向的 `docs/DataDirectorySelection.md`。`git diff --check` 对上述改动无输出。`node --test tests/builtin-skills.test.mjs` 通过（2 项）。
+
 ## 明确不删除
 
 未因平台、日期、语言或缺少入链删除任何文件。Android、iOS、OpenHarmony、Linux、Windows、更新渠道、授权、安全模式、历史实现决策和上游 API 说明全部保留。外部 URL 是否仍可访问未逐条请求；站点暂时不可达不作为删除证据。
