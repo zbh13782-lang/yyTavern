@@ -50,3 +50,15 @@
 订阅成功后立刻读一次当前会话，避免启用前已经发出的 `chat_id_changed` 被错过。`SillyTavern.getContext` 还不存在时返回空，跳过这一拍，不把它当成离开会话。
 
 读取若是异步的，用单调序号丢掉过时结果。同一时刻只向命令送出一笔；等待期间只保留最后一笔投影。命令失败后不再发送。
+
+## 当前会话打开扩展抽屉
+
+`6c22aaf` 的 `docs/yyTavern/extension-runtime.md` 要求：只打开 WebView 里已有的扩展面板，目标必须与当前聊天一致；已经打开则保持打开；聊天已经切换时拒绝，不切回去。v1 没有这个帧。文档里的 `openExtensions` 仍是未实现的 v2 名字，页面不发送它。
+
+页面导出 `openCurrentExtensionsDrawer(target)`，只给 TT 内部接线调用。它不进入 `window.__TAURITAVERN__.api`，不在启动接线里注册，不监听事件，也不调用任何命令。对外接通要等后续 Rust 的明确授权事件。这次没有永久监听，也没有未受控命令。
+
+`target` 只能是 `{kind, id, chatId}`。多一个字段、换成 selector、脚本或路径，都视为目标无效并失败。身份与上面的投影共用同一套读取：调用时重新读当前会话。没有会话、读会话失败，或 `kind`、`id`、`chatId` 与当前不一致，都失败。失败时不点击开关，不调用 `selectCharacterById` 或 `openGroupChat`，不改 `chat`，也不发聊天事件。
+
+一致时只点击文档里已有的 `.drawer-opener[data-target="extensions-settings-button"]`。找不到这个控件则失败。点击进入 `script.js` 里已经绑定的 `doDrawerOpenClick`。该函数在面板已打开，或抽屉带有 `resizing` 时直接返回，所以已打开的抽屉不会被关掉。本动作不调用 `doNavbarIconClick`。
+
+显示主窗口的 `present_main_window` 不在这个函数里。后续授权事件如果要先显示标签 `main`，由 Rust 在调用本动作之前完成。

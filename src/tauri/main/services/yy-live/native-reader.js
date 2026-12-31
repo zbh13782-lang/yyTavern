@@ -227,3 +227,53 @@ export async function startYyNativeReader({
     await refresh();
     return true;
 }
+
+const EXTENSIONS_OPENER = '.drawer-opener[data-target="extensions-settings-button"]';
+
+function requestedTarget(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        return null;
+    }
+    const keys = Object.keys(value);
+    if (keys.length !== 3 || keys.some(key => key !== 'kind' && key !== 'id' && key !== 'chatId')) {
+        return null;
+    }
+    if (value.kind !== 'character' && value.kind !== 'group') {
+        return null;
+    }
+    return targetOf(value.kind, value.id, value.chatId);
+}
+
+function sameTarget(left, right) {
+    return left.kind === right.kind && left.id === right.id && left.chatId === right.chatId;
+}
+
+export async function openCurrentExtensionsDrawer(target, {
+    readSession = readLiveSession,
+    document = globalThis.document,
+} = {}) {
+    const expected = requestedTarget(target);
+    if (!expected) {
+        throw new Error('扩展抽屉目标无效');
+    }
+    let state;
+    try {
+        state = await readSession();
+    } catch (error) {
+        throw new Error('无法读取当前会话', { cause: error });
+    }
+    if (state == null || typeof state !== 'object') {
+        throw new Error('当前没有会话');
+    }
+    const current = sessionFromState(state).target;
+    if (!current || !sameTarget(current, expected)) {
+        throw new Error('当前聊天已经不是该目标');
+    }
+    const opener = typeof document?.querySelector === 'function'
+        ? document.querySelector(EXTENSIONS_OPENER)
+        : null;
+    if (!opener || typeof opener.click !== 'function') {
+        throw new Error('找不到扩展抽屉开关');
+    }
+    opener.click();
+}
