@@ -54,9 +54,18 @@ func TestLibraryCatalogRetry(t *testing.T) {
 	waitFor(t, w, "乙书详情")
 	click("插件")
 	waitFor(t, w, "重试扩展")
+	beforeRefusal := exactCount(w, launchWrongRoot)
+	if beforeRefusal < 1 {
+		t.Fatal("临时目录未显示拒绝打开")
+	}
 	click("打开原版扩展环境")
-	const rejected = "当前数据目录不是已安装 TauriTavern 的 default-user，未打开正式库"
-	waitFor(t, w, rejected)
+	waitFor(t, w, launchWrongRoot)
+	if exactCount(w, launchWrongRoot) != beforeRefusal+1 {
+		t.Fatalf("点击后拒绝文案数量 %d", exactCount(w, launchWrongRoot))
+	}
+	if w.HasText("已请求打开 com.tauritavern.client") {
+		t.Fatal("临时目录触发了打开正式应用")
+	}
 
 	click("会话")
 	waitFor(t, w, "目录已恢复")
@@ -84,7 +93,12 @@ func TestLibraryCatalogRetry(t *testing.T) {
 		t.Fatal("会话读取失败后资源选中项被重置")
 	}
 	click("插件")
-	waitFor(t, w, rejected)
+	if exactCount(w, launchWrongRoot) != beforeRefusal+1 {
+		t.Fatal("返回插件页后拒绝文案未保留")
+	}
+	if w.HasText("已请求打开 com.tauritavern.client") {
+		t.Fatal("返回插件页后触发了打开正式应用")
+	}
 	if !w.HasExactText("重试扩展") {
 		t.Fatal("会话读取失败后插件页被重置")
 	}
@@ -107,7 +121,12 @@ func TestLibraryCatalogRetry(t *testing.T) {
 		t.Fatal("重试后资源选中项被重置")
 	}
 	click("插件")
-	waitFor(t, w, rejected)
+	if exactCount(w, launchWrongRoot) != beforeRefusal+1 {
+		t.Fatal("返回插件页后拒绝文案未保留")
+	}
+	if w.HasText("已请求打开 com.tauritavern.client") {
+		t.Fatal("返回插件页后触发了打开正式应用")
+	}
 	if !w.HasExactText("重试扩展") {
 		t.Fatal("重试后插件页被重置")
 	}
