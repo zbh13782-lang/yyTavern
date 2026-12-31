@@ -70,7 +70,7 @@
 
 1. 继续由 TT 现有 JavaScript 内核作为生成、世界书、宏、提示词模板、扩展事件和 DOM 的权威执行环境。原生界面只接收展示数据，不重写扫描、编译、宏替换、提示词组装或事件链。
 2. TT 现有服务作为唯一写入方：聊天消息、`chat_metadata`、JSONL 持久化、扩展提示与设置写回仍由 TT 现有路径完成。桥接不建立平行写入器，不在原生侧复制一份聊天状态作为可写副本。
-3. 通信采用 TT Rust 父进程与双向继承管道：仅当启动参数带 `--yy-native-reader` 时创建同目录 `yyTavern --tt-stdio`，帧走 stdin/stdout，不监听端口。只读协议 v1 为 `1616618`，§11 六项已决，见 [protocol.md](./protocol.md)。不把帧协议、全局执行函数或内部票据暴露到 `window`、`window.__TAURITAVERN__.api` 或公开 Tauri command。页面投影 `967526f` 已在主树，未验证。Rust 父端 `0b1b095` 未集成。Go 子端 `80c396b` 待复核。与 TT 的联调未验。
+3. 通信采用 TT Rust 父进程与双向继承管道：仅当启动参数带 `--yy-native-reader` 时创建同目录 `yyTavern --tt-stdio`，帧走 stdin/stdout，不监听端口。只读协议 v1 为 `1616618`，§11 六项已决，见 [protocol.md](./protocol.md)。评审稿 [protocol-v2.md](./protocol-v2.md)（`70539b0e`）已在主树，未改代码，不作为本阶段实现约定。不把帧协议、全局执行函数或内部票据暴露到 `window`、`window.__TAURITAVERN__.api` 或公开 Tauri command。页面投影 `967526f` 已在主树，未验证。Rust 父端 `0b1b095` 未集成。Go 子端 `80c396b` 待复核。与 TT 的联调未验。
 4. 跨进程调用必须具备显式授权、目标会话校验、取消、去重与失败保留草稿：
    - 显式授权：未获授权的调用直接拒绝，授权范围与当前窗口和会话绑定。
    - 目标会话校验：调用携带获取输入时记录的角色、群聊与 `chatId` 身份，生成前与写入前比对；身份变化时拒绝发送，不写 `chat_metadata.tainted`，不清空草稿。
