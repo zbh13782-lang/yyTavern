@@ -149,3 +149,64 @@ func TestReaderSearchScroll(t *testing.T) {
 		t.Fatalf("交互后写入 signal：%v", got)
 	}
 }
+
+func TestReaderFloorFollowsMessageIndex(t *testing.T) {
+	messages := make([]message, 40)
+	for i := range messages {
+		messages[i] = message{Index: 1000 + i, Name: "青岚", Role: "assistant", Text: "普通句子"}
+	}
+	messages[0].Text = "沿河标记"
+	messages[2].Text = "芦苇标记"
+	messages[5].Text = "不应出现"
+	w := ui.NewTester(func() {
+		ui.Column().Style(fill).Children(func() {
+			reader(messages, ui.NewSignal(""))
+		})
+	}, 900, 820)
+	defer w.Close()
+	if got := readerOwnedWrites(w); len(got) > 0 {
+		t.Fatalf("打开时写入 signal：%v", got)
+	}
+	if !w.HasExactText("#1039") || w.HasExactText("#1000") {
+		t.Fatalf("未从末尾显示，末条 %t 首条 %t", w.HasExactText("#1039"), w.HasExactText("#1000"))
+	}
+	if err := w.Click("搜索消息"); err != nil {
+		t.Fatal(err)
+	}
+	w.Type("#5")
+	w.Key(0, ui.KeyEnter)
+	if !w.HasExactText("无结果") || !w.HasExactText("#1039") || w.HasExactText("不应出现") {
+		t.Fatalf("楼层 5 的显示 %v", w.Texts())
+	}
+	w.Key(ui.Cmd, ui.KeyA)
+	w.Type("#1002")
+	if w.HasExactText("无结果") {
+		t.Fatal("查询变化后仍保留上一次状态")
+	}
+	w.Key(0, ui.KeyEnter)
+	if box, ok := w.Find("芦苇标记"); !ok || box.Y < 0 || box.Y > 650 {
+		t.Fatalf("原始楼层不在视口 %v", box)
+	}
+	if !w.HasExactText("1 / 1") || w.HasExactText("#1039") {
+		t.Fatalf("楼层跳转后显示 %v", w.Texts())
+	}
+	if err := w.Click("最新"); err != nil {
+		t.Fatal(err)
+	}
+	if w.HasExactText("1 / 1") || !w.HasExactText("#1039") || w.HasExactText("芦苇标记") {
+		t.Fatal("未回到末条")
+	}
+	if err := w.Click("搜索消息"); err != nil {
+		t.Fatal(err)
+	}
+	w.Key(ui.Cmd, ui.KeyA)
+	w.Type("沿河标记")
+	w.Key(0, ui.KeyEnter)
+	waitFor(t, w, "1 / 1")
+	if box, ok := w.Find("#1000"); !ok || box.Y < 0 || box.Y > 650 {
+		t.Fatalf("正文命中未滚到原始楼层 %v", box)
+	}
+	if w.HasExactText("#1039") {
+		t.Fatal("正文命中后仍停在末条")
+	}
+}

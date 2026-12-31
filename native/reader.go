@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -15,9 +16,9 @@ func reader(messages []message, draft *ui.Signal[string]) {
 		notice("会话中还没有消息")
 		return
 	}
+	view := newMessageSurface()
 	query, status := ui.NewSignal(""), ui.NewSignal("")
 	focus := ui.NewSignal(-1)
-	var list *ui.ListElement[message, int]
 	opts := markdown.Options{
 		Theme:              &markdown.Theme{FontSize: 15, LineHeight: 1.55, BlockSpacing: 0.65},
 		PreserveLineBreaks: true,
@@ -44,9 +45,10 @@ func reader(messages []message, draft *ui.Signal[string]) {
 			return
 		}
 		pos = nextMatchPos(pos, step, n)
-		focus.Set(matches[pos])
+		slice := matches[pos]
+		focus.Set(messages[slice].Index)
 		status.Set(fmt.Sprintf("%d / %d", pos+1, n))
-		list.ScrollTo(matches[pos], s.Start)
+		view.ScrollTo(slice)
 	}
 	reset := func() {
 		bump()
@@ -86,18 +88,20 @@ func reader(messages []message, draft *ui.Signal[string]) {
 		if q == "" {
 			return
 		}
-		if index, ok := floorQuery(q, len(messages)); ok {
+		// 上界取 MaxInt 只解析楼层号。滚动用切片下标，高亮用 message.Index。
+		if floor, ok := floorQuery(q, math.MaxInt); ok {
 			bump()
 			inflight = false
 			steps = nil
 			pos = -1
-			if index < 0 {
+			slice := messageSlice(messages, floor)
+			if slice < 0 {
 				matches = []int{}
 				status.Set("无结果")
 				focus.Set(-1)
 				return
 			}
-			matches = []int{index}
+			matches = []int{slice}
 			move(step)
 			return
 		}
@@ -124,35 +128,25 @@ func reader(messages []message, draft *ui.Signal[string]) {
 		ui.Text(status).Style(muted)
 		ui.Button("↑").Label("上一个").OnClick(func() { search(-1) })
 		ui.Button("↓").Label("下一个").OnClick(func() { search(1) })
-		ui.Button("最新").OnClick(func() { reset(); list.ScrollToEnd() })
+		ui.Button("最新").OnClick(func() { reset(); view.ScrollToEnd() })
+		view.PlainToggle()
 	})
 	ui.Box().Style(rule)
-	list = ui.List(messages, func(m message) int { return m.Index }, func(m message, row ui.ListRow) {
-		name := m.Name
-		if name == "" {
-			name = map[string]string{"assistant": "角色", "user": "我", "system": "系统", "tool": "工具"}[m.Role]
-		}
-		ui.Column().Style(s.Padding(14, 22), s.Gap(9), s.Dynamic(func() s.Attr {
-			if focus.Get() == m.Index {
-				return s.Background(tint)
-			}
-			return s.Of()
-		})).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(10)).Children(func() {
-				ui.Text(name).Style(s.FontWeight(s.Bold), s.TextColor(accent), s.MaxLines(1))
-				ui.Text(fmt.Sprintf("#%d", m.Index)).Style(muted)
-				ui.Text(m.SendDate).Style(muted, s.MaxLines(1), s.Grow(1))
-				ui.Button("复制").Label(fmt.Sprintf("复制第 %d 楼", m.Index)).Style(s.FontSize(12)).OnClick(func() { ui.Current().Clipboard().SetText(m.Text) })
-			})
-			if m.Role == "user" {
-				ui.Text(m.Text).Selectable().Style(s.Background(rail), s.Radius(10), s.Padding(11, 14), s.FontSize(15), s.LineHeight(1.55))
-				return
-			}
-			markdown.View(m.Text, &opts)
-		})
-	}).EstimatedRowHeight(280).Overscan(1).FollowEnd().Style(fill)
+	view.Show(messages, focus)
 	ui.Box().Style(rule)
 	composer(draft, &opts)
+}
+
+func messageSlice(messages []message, floor int) int {
+	if floor < 0 {
+		return -1
+	}
+	for i := range messages {
+		if messages[i].Index == floor {
+			return i
+		}
+	}
+	return -1
 }
 
 func composer(draft *ui.Signal[string], opts *markdown.Options) {

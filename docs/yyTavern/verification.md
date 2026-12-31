@@ -201,6 +201,52 @@ ok  	yytavern	1.413s
 
 函数开头的 `n=1` 是探测运行。那一次 `searchText` 最大 23.736167ms，`findMessages` 最大 23.904708ms，Enter 返回 14.084µs，状态出现于 25.103584ms。上面的对照使用计次运行。
 
+## 消息行接入
+
+### 决策
+
+`reader` 在空会话返回之后调用一次 `newMessageSurface`。工具栏在「最新」旁放 `PlainToggle`。消息列表改为 `Show(messages, focus)`，删除 `reader` 里的行回调。`composer` 继续使用 `reader` 自己的 `markdown.Options`。
+
+搜索 worker 保留。命中保存的是 `messages` 切片下标，`ScrollTo` 接收这个下标。高亮写入该下标上消息的 `Index`，画面楼层号仍是这个 `Index`。「最新」调用 `ScrollToEnd`。
+
+`#` 后的整数按 `message.Index` 查找切片下标。`floorQuery` 的上界用 `math.MaxInt`，只取出整数。本地完整记录里 `Index` 与下标相同，`#3`、`#30` 的落点不变。尾窗里 `Index` 可以大于窗口长度，查找不把楼层号直接当作下标。
+
+### 回归
+
+`TestReaderSearchScroll` 仍用 40 条临时 JSONL，楼层在提交当帧核对，正文用帧循环等待。`TestReaderFloorFollowsMessageIndex` 用 40 条内存消息，`Index` 从 1000 起。`#5` 得到「无结果」，不滚到切片下标 5。`#1002` 滚进视口。正文「沿河标记」在扫描结束后滚到 `#1000`。该用例不读取 60MB 文件。
+
+### 结果
+
+在 `native` 目录执行 `gofmt -w reader.go reader_test.go`。`GOSUMDB=sum.golang.org go vet ./...` 无输出。`GOSUMDB=sum.golang.org go test -count=1 -timeout 180s ./...` 结果为 `ok yytavern 1.069s`。工具链为 `go1.27.3 darwin/arm64`。
+
+长会话命令与原先相同：
+
+```bash
+GOSUMDB=sum.golang.org go test -bench BenchmarkLongSession -benchtime=2x -run '^$' -count=1 -timeout 180s -v
+```
+
+```text
+goos: darwin
+goarch: arm64
+pkg: yytavern
+cpu: Apple M5
+BenchmarkLongSession
+    benchmark_test.go:69: env go=go1.27.3 darwin/arm64 cpu=10 file=61333818
+    benchmark_test.go:114: n=1245 bytes=61333818 load=281.243416ms firstFrame=82.191583ms scrollMedian=171.625µs p95=1.157167ms max=1.699625ms moved=true extra=0 dy=-1200
+    benchmark_test.go:69: env go=go1.27.3 darwin/arm64 cpu=10 file=61333818
+    benchmark_test.go:114: n=1245 bytes=61333818 load=285.093167ms firstFrame=58.181625ms scrollMedian=170.542µs p95=822.416µs max=1.663791ms moved=true extra=0 dy=-1200
+    benchmark_test.go:114: n=1245 bytes=61333818 load=278.923542ms firstFrame=58.188291ms scrollMedian=171.167µs p95=842.792µs max=1.641167ms moved=true extra=0 dy=-1200
+BenchmarkLongSession-10    	       2	 377481750 ns/op	        58.18 ms/first-frame	       282.0 ms/read	         1.652 ms/scroll-max	         0.1709 ms/scroll-median	         0.8326 ms/scroll-p95
+PASS
+ok  	yytavern	1.494s
+```
+
+对照使用 `ReportMetric`。文件仍是 61333818 字节、1245 条。读入 282.0 ms，先前 290.6 ms。首帧 58.18 ms，先前 35.84 ms。滚动中位 0.1709 ms，先前 0.3343 ms。p95 0.8326 ms，先前 0.3727 ms。最大 1.652 ms，先前 17.59 ms。末条离开挂载，`extra=0`，位移仍是 `-1200` DIP，采样仍是 150 次。日志第一行是探测运行，首帧 82.191583 ms；计次是后两行。
+
+首帧增加来自分片。另一次 `-benchtime=1x` 的 CPU 采样里，`reader` 调用 `Show`，`messageSurface.parts` 与 `splitSurfaceText` 的累计样本为 50ms，其中 `utf8.DecodeRuneInString` 累计 40ms。该次首帧日志是 87.745167 ms。采样间隔 10ms。这条扫描在 `surface.go`，本轮文件不包括它。滚动最大从 17.59 ms 降到 1.652 ms，挂载行是正文片段。
+
+请 Codex 决策：要不要改 `surface.go`，让整篇分片不占首帧。本轮不改 `surface.go`，也不改基准的位移、样本数和正确性条件。
+
 ## 局限
 
 - 实机项只证明该 PID 在 3 秒内没有退出，以及 stderr 的内容。没有证明窗口像素、中文排版或滚动帧率。
