@@ -1,0 +1,84 @@
+# yyTavern 启动与长会话验收
+
+本文记录 2026-12-31 在本机执行的两项验收：已构建 macOS 应用的短时启动，以及 1245 条、约 60MB 合成中文 JSONL 的无窗性能基准。无窗耗时与真实帧率分开陈述。真实帧率本次没有测量。
+
+## 决策
+
+1. 实机启动直接执行已构建的 `native/dist/yyTavern.app/Contents/MacOS/yyTavern`，参数 `-data /tmp/yyTavern.4yMRqLdQ/demo`。验收标准是进程在 3 秒内未被系统回收且未自行退出，并保留 stderr。不枚举窗口、不截图、不使用 Finder 或 AppleScript。
+2. 长会话基准放在 `native/benchmark_test.go` 的 `BenchmarkLongSession`。数据由测试在临时目录生成，不读取真实用户存档。路径复用现有 `readHistory`、`reader` 与 `ui.NewTester`。
+3. 基准不断言毫秒阈值。`go test` 的 `ns/op` 与 `ReportMetric` 只报告耗时。正确性条件是：Rust 读入结果为 1245 条，无窗首帧能看到 `#1244` 且看不到 `#0`，滚动后 `#1244` 离开挂载。
+4. 滚动采样仍为 150 次，与参考测法的样本数一致。单次位移使用 `-1200` DIP，而不是 `-180` DIP。合成文件把约 60MB 分到 1245 条多行正文后，单条高度大于 `150 * 180` DIP，较小位移仍停在末条内部。若 150 次后末条仍在，最多再滚 250 次，额外次数写入日志。
+
+## 环境
+
+| 项 | 值 |
+| --- | --- |
+| 系统 | Darwin arm64，macOS 27.2.1（26B131） |
+| CPU | Apple M5，10 核 |
+| 模块工具链 | go 1.27.3 darwin/arm64（`go.mod` 的 `go 1.27.3`） |
+| 壳层 `go version` | go1.26.1 darwin/arm64 |
+| 基准参数 | `go test -bench BenchmarkLongSession -benchtime=2x -run '^$' -count=1` |
+
+## 实机启动
+
+命令：
+
+```bash
+native/dist/yyTavern.app/Contents/MacOS/yyTavern -data /tmp/yyTavern.4yMRqLdQ/demo
+```
+
+| 项 | 结果 |
+| --- | --- |
+| 本次 PID | 9872 |
+| 3 秒时进程 | 仍在运行 |
+| stdout | 0 字节 |
+| stderr | 446 字节，见下方 |
+| 结束方式 | 向 PID 9872 发送 SIGKILL，随后该 PID 已不存在 |
+
+stderr 原文：
+
+```text
+2026/12/31 18:32:31 mygo: yytavern/reader.go:49 writes a signal while a component's body, a memo or an effect runs, which should only read (write it in an event handler or a Watch's apply, or derive the value with NewMemo)
+2026/12/31 18:32:31 mygo: yytavern/reader.go:50 writes a signal while a component's body, a memo or an effect runs, which should only read (write it in an event handler or a Watch's apply, or derive the value with NewMemo)
+```
+
+这两行来自 `reader` 里 `Effect` 调用 `reset` 时写入 `status` 与 `focus`。进程没有因此退出。本次验收没有修改 `reader.go`。
+
+## 无窗基准
+
+`BenchmarkLongSession` 在临时目录生成 `chats/青岚/长会话.jsonl`。文件含 1 行 header 与 1245 条消息，正文为重复的两行中文。实测文件大小 61333818 字节（约 61.3MB）。
+
+计时分段：
+
+- `load`：`yy-history` 读入并完成 JSON 解码，直到 `readHistory` 返回。
+- `firstFrame`：`ui.NewTester` 同步布局并画出无窗首帧的耗时，不含读入。
+- `scroll median` / `p95` / `max`：随后 150 次 `Scroll(450,350, 0, -1200)` 的分布。`ui.Tester.Scroll` 每次都会触发一帧。
+
+这些数字来自测试宿主里的无窗表面，不是 Metal 上屏帧率，也不能换算成显示器 fps。
+
+`go test` 输出：
+
+```text
+goos: darwin
+goarch: arm64
+pkg: yytavern
+cpu: Apple M5
+BenchmarkLongSession
+    benchmark_test.go:69: env go=go1.27.3 darwin/arm64 cpu=10 file=61333818
+    benchmark_test.go:114: n=1245 bytes=61333818 load=302.345042ms firstFrame=61.378209ms scrollMedian=342.25µs p95=434.25µs max=23.554166ms moved=true extra=0 dy=-1200
+    benchmark_test.go:69: env go=go1.27.3 darwin/arm64 cpu=10 file=61333818
+    benchmark_test.go:114: n=1245 bytes=61333818 load=298.894541ms firstFrame=36.033458ms scrollMedian=336.916µs p95=392.792µs max=17.66075ms moved=true extra=0 dy=-1200
+    benchmark_test.go:114: n=1245 bytes=61333818 load=282.33875ms firstFrame=35.649709ms scrollMedian=331.667µs p95=352.583µs max=17.528458ms moved=true extra=0 dy=-1200
+BenchmarkLongSession-10    	       2	 476960042 ns/op	        35.84 ms/first-frame	       290.6 ms/read	        17.59 ms/scroll-max	         0.3343 ms/scroll-median	         0.3727 ms/scroll-p95
+PASS
+ok  	yytavern	2.517s
+
+```
+
+## 局限
+
+- 实机项只证明该 PID 在 3 秒内没有退出，以及 stderr 的内容。没有证明窗口像素、中文排版或滚动帧率。
+- 无窗首帧和滚动不经过窗口服务器，不能当作真实帧率。
+- 基准数据是合成 JSONL。数字不能和真实 63.24MB 存档的 74ms 热读基线直接对比：消息条数同为 1245，但正文长度分布不同，且本次数包含子进程读入与解码。
+- 第一次以 `-180` DIP 滚动 150 次时，末条 `#1244` 仍在挂载，基准失败，耗时 0.943s。原因是单条长文高于这段位移。正式记录采用 `-1200` DIP。
+- 未读取 demo 目录中的文件内容，未打开真实 TauriTavern 用户目录，未对其它 PID 发信号。
