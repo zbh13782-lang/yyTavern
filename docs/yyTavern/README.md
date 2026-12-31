@@ -8,7 +8,7 @@
 
 1. **交互界面迁移至 MyGo 原生 UI（Metal）**：用 `native/` 下的 Go 程序承接会话列表、消息虚拟列表、楼层/正文搜索与输入草稿区，利用 `ui.List` 的按需测量与锚点跟随机制替换 WebView 滚动与排版层。
 2. **存档解析复用 TT 既有 Rust 核心**：通过独立只读命令行助手 `yy-history`（`src-tauri/crates/yy-history`）直接依赖 `tt-adapter-storage-core`，复用 TT 的 JSONL 解析、header integrity 校验与并发变更检测，避免在 Go 侧重复实现一套与 TT 分叉的存档解析器。
-3. **生成语义与生态兼容留在 JS 内核**：首版及后续交互发送阶段，世界书扫描、故事字符串（Handlebars）、宏替换、斜杠命令、扩展提示组装与模型请求继续保留在 TT 现有 JavaScript 内核中执行，原生 UI 仅作为输入、展示与控制面接入。TT 现有 JavaScript 内核是生成、世界书、宏、模板、扩展事件与 DOM 的权威执行环境，原生界面只接收展示数据；聊天与扩展状态写入仍由 TT 现有服务单一完成。通信由 TT Rust 宿主作为父进程，仅在启动参数带 `--yy-native-reader` 时创建同目录子进程 `yyTavern --tt-stdio`，经继承的 stdin/stdout 双向传递固定帧，不监听端口。方案见 [transport.md](./transport.md)（`8e40905`），只读协议 v1 见 [protocol.md](./protocol.md)（`1616618`，§11 已决）。页面投影 `967526f` 已在主树。Rust 父端 `0b1b095` 未集成。实现仍须具备显式授权、目标会话校验、取消、去重与失败保留草稿，并先在隔离数据目录验证。与 TT 的联调未验。
+3. **生成语义与生态兼容留在 JS 内核**：首版及后续交互发送阶段，世界书扫描、故事字符串（Handlebars）、宏替换、斜杠命令、扩展提示组装与模型请求继续保留在 TT 现有 JavaScript 内核中执行，原生 UI 仅作为输入、展示与控制面接入。TT 现有 JavaScript 内核是生成、世界书、宏、模板、扩展事件与 DOM 的权威执行环境，原生界面只接收展示数据；聊天与扩展状态写入仍由 TT 现有服务单一完成。通信由 TT Rust 宿主作为父进程，仅在启动参数带 `--yy-native-reader` 时创建同目录子进程 `yyTavern --tt-stdio`，经继承的 stdin/stdout 双向传递固定帧，不监听端口。方案见 [transport.md](./transport.md)（`8e40905`），只读协议 v1 见 [protocol.md](./protocol.md)（`1616618`，§11 已决）。主树另有评审稿 [protocol-v2.md](./protocol-v2.md)（`70539b0e`），该文件写明 v1 仍是唯一约定，未改代码。页面投影 `967526f` 已在主树。Rust 父端 `0b1b095` 未集成。实现仍须具备显式授权、目标会话校验、取消、去重与失败保留草稿，并先在隔离数据目录验证。与 TT 的联调未验。
 
 ## 2. 核心模块与架构设计
 
