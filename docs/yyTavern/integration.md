@@ -94,3 +94,11 @@ cd native && GOSUMDB=sum.golang.org gofmt -w navigation.go navigation_test.go &&
 `cd native && GOSUMDB=sum.golang.org go vet ./...` 无输出。`go test -count=1 ./...` 为 `ok yytavern 1.342s`。
 
 临时隔离二进制在主目录之外编译：`GOCACHE` 放在 `/tmp`，`GOPROXY=off`，`GOSUMDB=sum.golang.org`，`go build -mod=readonly -trimpath`。产物是 Mach-O 64-bit executable arm64。主树执行 `node tests/yy-native-e2e/run.mjs --bin` 该产物，退出码 0。输出为「样例: 合法 13，拒绝 17」「尾窗: total=52 rows=50 index=2..51」「进程: 握手、52 条尾窗、跨聊天 changed、断开退出、非法帧退出」。随后删除该二进制和 `GOCACHE`。没有推送。
+
+## Rust 父端
+
+合并提交 `48c326b6cb90a17fdedf25aa4188ff5e6f28b2ee`，合入 `893cabd`。父为 `362c013` 与 `893cabd`。祖先 `b70695bc`、`2acd5421`、`0b1b095c`、`831be627`、`b5336f46`、`3983dc0c` 随历史可达。合入前 `git merge-tree --write-tree` 得到 `57862ada`，退出码 0。相对第一父是 `docs/yyTavern/host.md`、`src-tauri/Cargo.lock`、`src-tauri/Cargo.toml`、`tauritavern` 的宿主接线与 `yy_native_reader_commands.rs`，以及新建的 `src-tauri/crates/yy-native-reader`。没有改 `window.rs`。`ISOLATED_WEBVIEW_IDENTIFIER` 仍是 `com.tauritavern.e2e.isolated`，主窗口和弹窗在该标识下仍调用 `incognito(true)`。
+
+`node scripts/check-rust-crate-boundaries.mjs` 退出码 0，输出 clean。`RUSTUP_TOOLCHAIN=nightly-2026-11-08 cargo test --manifest-path src-tauri/Cargo.toml -p yy-native-reader --offline` 为 24 通过、0 失败。`cargo check -p tauritavern --lib` 没有执行：自动审批对 `deveco/DeepSeek-V4.1-Flash-1214` 返回 HTTP 403，同一命令再试一次仍是 403。
+
+同目录验收把主树现编的 `yy-native-reader-accept` 与 `yyTavern` 放到主目录之外的同一临时目录。两者都是 Mach-O arm64。Go 侧使用 `GOCACHE` 在 `/tmp`、`GOPROXY=off`、`GOSUMDB=sum.golang.org`、`go build -mod=readonly -trimpath`。验收程序按 `current_exe` 同目录启动 `yyTavern --tt-stdio`，写入两份合成投影并等待 `ack`。进程退出码 0。临时目录和 `GOCACHE` 已删除。没有启动 `com.tauritavern.client`，没有推送。
