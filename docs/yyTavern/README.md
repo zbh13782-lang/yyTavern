@@ -1,6 +1,6 @@
 # yyTavern 迁移决策、架构边界与踩坑记录
 
-本文档记录 `yyTavern` 基于 **TT**（`Darkatse/TauriTavern v2.5.0`）与 **MyGo**（`egoist/mygo` 原生 UI，Metal 渲染后端）演进的架构决策、当前进度、边界约束及构建验证踩坑。性能实测基线与热点分析见 [performance.md](./performance.md)。
+本文档记录 `yyTavern` 基于 **TT**（`Darkatse/TauriTavern v2.5.0`）与 **MyGo**（`egoist/mygo` 原生 UI，Metal 渲染后端）演进的架构决策、当前进度、边界约束及构建验证踩坑。性能实测基线与热点分析见 [performance.md](./performance.md)，阶段计划与验收见 [roadmap.md](./roadmap.md)，线程分工与集成状态见 [handoff.md](./handoff.md)，扩展与脚本兼容档案另见 `docs/yyTavern/compatibility.md`（另一线程产出，尚未合入主树）。
 
 ## 1. 背景与迁移决策
 
@@ -8,7 +8,7 @@
 
 1. **交互界面迁移至 MyGo 原生 UI（Metal）**：用 `native/` 下的 Go 程序承接会话列表、消息虚拟列表、楼层/正文搜索与输入草稿区，利用 `ui.List` 的按需测量与锚点跟随机制替换 WebView 滚动与排版层。
 2. **存档解析复用 TT 既有 Rust 核心**：通过独立只读命令行助手 `yy-history`（`src-tauri/crates/yy-history`）直接依赖 `tt-adapter-storage-core`，复用 TT 的 JSONL 解析、header integrity 校验与并发变更检测，避免在 Go 侧重复实现一套与 TT 分叉的存档解析器。
-3. **生成语义与生态兼容留在 JS 内核**：首版及后续交互发送阶段，世界书扫描、故事字符串（Handlebars）、宏替换、斜杠命令、扩展提示组装与模型请求继续保留在 TT 现有 JavaScript 内核中执行，原生 UI 仅作为输入、展示与控制面接入。
+3. **生成语义与生态兼容留在 JS 内核**：首版及后续交互发送阶段，世界书扫描、故事字符串（Handlebars）、宏替换、斜杠命令、扩展提示组装与模型请求继续保留在 TT 现有 JavaScript 内核中执行，原生 UI 仅作为输入、展示与控制面接入。TT 现有 JavaScript 内核是生成、世界书、宏、模板、扩展事件与 DOM 的权威执行环境，原生界面只接收展示数据；聊天与扩展状态写入仍由 TT 现有服务单一完成。桥接先评估复用本机受限通信，并在实现中具备显式授权、目标会话校验、取消、去重与失败保留草稿，先在隔离数据目录验证。
 
 ## 2. 核心模块与架构设计
 
@@ -31,7 +31,7 @@ TT 沿袭 SillyTavern 生态，第三方扩展高度依赖全局上下文与事�
 - **全局状态与事件链**：`setExtensionPrompt` 写入全局 `extension_prompts`，世界书扫描（`getWorldInfoPrompt` / `checkWorldInfoInternal`）与提示词组装均读取该状态；生成过程中同步触发 `GENERATION_STARTED`、`GENERATION_AFTER_COMMANDS`、`GENERATE_BEFORE_COMBINE_PROMPTS`、`GENERATE_AFTER_COMBINE_PROMPTS`、`GENERATE_AFTER_DATA`、`CHAT_COMPLETION_PROMPT_READY`、`WORLD_INFO_ACTIVATED`，扩展可在这些节点修改注入内容与最终提示词。
 - **兼容代价分析**：
   - 若在 Go 或 Rust 中重写世界书扫描、递归预算、故事字符串编译（`renderStoryString`）和斜杠命令，需持续追平上游语义变化，且无法运行现有 JS 扩展，生态兼容成本高。
-  - 若保留 JS 生成内核、仅用原生 UI 替换聊天视图，需承担桥接与双轨维护代价：需为 `Generate` 增加可选 `messageText` 参数以摆脱对 `#send_textarea` 的强依赖；`addOneMessage` 需支持无 DOM 提交；流式阶段 `STREAM_TOKEN_RECEIVED` 改推原生气泡；为依赖 DOM 的第三方扩展仍需保留隐藏 `#chat` 容器，世界书编辑器与扩展设置面板继续留在网页侧。
+  - 若保留 JS 生成内核、仅用原生 UI 替换聊天视图，需承担桥接与双轨维护代价：普通发送输入不通过 `messageText` 参数传递。`yy/bridge` 分支提交 `78fb527` 在 `src/scripts/tauri/generation/normal-send-input.js` 模块内部提供 `createProvidedNormalSend`，返回带聊天身份的对象，经 `NORMAL_SEND_INPUT` 符号挂到传给 `Generate` 的 options；`readNormalSendInput` 不识别 `messageText` 字段。该提交尚未接入 `native/`，未合入主树，尚待评审。群聊发送、无输入框时的斜杠命令、无 DOM 的 `addOneMessage`、流式阶段向原生界面推送气泡以及编辑等链路均未打通。`addOneMessage` 需后续支持无 DOM 提交；为依赖 DOM 的第三方扩展仍需保留隐藏 `#chat` 容器，世界书编辑器与扩展设置面板继续留在网页侧。
 
 | 保留在 JS 内核 | 交由 MyGo 原生 UI |
 | --- | --- |
@@ -48,7 +48,7 @@ TT 沿袭 SillyTavern 生态，第三方扩展高度依赖全局上下文与事�
 
 ## 3. 当前进度与边界
 
-### 已完成
+### 主树已集成基线（编写起点 `yy/macos` @ `641298a`，当前 HEAD `aa94a85`）
 
 - **只读存档目录扫描**（`native/history.go`）：扫描用户目录下的 `chats/`（按角色子目录及根目录独立会话归类）与 `group chats/`（归类为群聊），按修改时间倒序展示，默认指向 macOS 下 TT 用户数据目录，支持 `-data` 启动参数覆盖。
 - **Rust 只读解析接入**（`src-tauri/crates/yy-history` + `native/history.go`）：完整解析 BOM/CRLF、优先展示 `extra.display_text`、严格校验损坏 JSONL 与并发修改并快速失败。
@@ -58,10 +58,23 @@ TT 沿袭 SillyTavern 生态，第三方扩展高度依赖全局上下文与事�
   - 底部草稿区支持按会话路径隔离的内存草稿、Markdown 实时预览与一键复制。
   - 支持明暗主题切换与窗口缩放（默认 `1160×820`，最小 `860×560`）。
 - **macOS 最小应用包构建**（`native/Makefile` + `native/Info.plist`）：支持打包 `dist/yyTavern.app` 并执行 ad-hoc 签名校验。
+- **基线验证**：`verification.md` 记录实机 3 秒启动与 1245 条合成会话无窗基准；启动 stderr 仍有 `reader.go` 的 `Effect` 写入信号警告，实际 Metal 帧率尚未测量。
+
+### 主树集成进展（已集成、未验证）
+
+- 合并提交 `426b1b1` 合入 `yy/library` `620375d`：资源库只读浏览页（世界书、OpenAI 预设、角色卡）与初始分段导航，文档见 [resources.md](./resources.md)。角色卡缩略图仍需修复整张 PNG 读入的内存峰值。
+- 合并提交 `aa94a85` 合入 `yy/plugins` `ec3908b`：插件清单页，只扫描已安装扩展清单与 `disabledExtensions`，不加载脚本，文档见 [plugins.md](./plugins.md)。禁用项及内置扩展保留原有展示语义。
+- 当前主树工作区另有 #1 的三页顶栏与测试修改、#3 的 `reader.go` Effect 警告修复与回归测试，均未提交，不计入上述集成状态。三页顶栏整合、PNG 内存修复、Effect 修复后的重新打包与验收仍在进行。
+
+### 分支已提交、待集成
+
+- `yy/bridge` 任务给定提交 `78fb527`（当前分支头 `99f73dc`）：普通发送输入对象的模块内部创建、聊天身份校验，以及后续收窄为仅接受 `normal` 类型与结构化克隆说明，文档见 `docs/yyTavern/generation.md`（分支内，尚未合入主树）。未接入原生调用点，尚待评审，群聊、`continue`、无输入框斜杠命令、无 DOM `addOneMessage`、流式气泡与编辑均未通。
+
+分支提交状态、负责人、接口归属、测试证据与集成条件见 [handoff.md](./handoff.md)。阶段依赖与验收见 [roadmap.md](./roadmap.md)。
 
 ### 当前边界（尚未覆盖）
 
-- **严格只读**：不提供消息发送、编辑、删除、重生成、Swipe 切换或任何写回 JSONL 的能力；草稿仅驻留内存，关闭窗口即释放。
+- **严格只读**：主树基线不提供消息发送、编辑、删除、重生成、Swipe 切换或任何写回 JSONL 的能力；草稿仅驻留内存，关闭窗口即释放。`yy/bridge` `78fb527` 尚未合入主树，也未接入原生界面。
 - **未接入 JS 生成内核**：模型调用、世界书激活、正则脚本、宏替换与第三方扩展尚未与原生界面桥接。
 - **全量转译读取**：`yy-history` 当前一次读取整份 JSONL 并输出全部消息，尚未接入 `tt-adapter-storage-core` 的倒序分页接口。
 - **目录校验约束**：Go 侧目录扫描仅过滤隐藏目录/文件与非 `.jsonl` 文件；后续若接入写入或通过名称解析路径，需统一走 Rust 侧路径解析函数并校验别名键不含路径穿越片段。
