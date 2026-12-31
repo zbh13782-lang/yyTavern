@@ -28,7 +28,7 @@
 
 OpenAI 预设采用强类型结构体 `openAIPresetWhitelist` 反序列化，未知键在 JSON 解码阶段直接丢弃，不进入内存模型与界面渲染：
 
-- **允许展示的采样与模型参数**：`chat_completion_source`、`openai_model`、`claude_model`、`google_model`、`vertexai_model`、`mistralai_model`、`openrouter_model`、`minimax_model`、`openai_max_context`、`openai_max_tokens`、`temperature`、`top_p`、`top_k`、`top_a`、`min_p`、`frequency_penalty`、`presence_penalty`、`repetition_penalty`、`stream_openai`、`wrap_in_quotes`、`names_behavior`、`max_context_unlocked`、`bias_preset_selected`。
+- **允许展示的采样与模型参数**：`chat_completion_source`、`openai_model`、`claude_model`、`google_model`、`vertexai_model`、`mistralai_model`、`openrouter_model`、`minimax_model`、`openai_max_context`、`openai_max_tokens`、`temperature`、`top_p`、`top_k`、`top_a`、`min_p`、`frequency_penalty`、`presence_penalty`、`repetition_penalty`、`stream_openai`、`wrap_in_quotes`、`names_behavior`、`max_context_unlocked`、`bias_preset_selected`。指针字段缺省时不进入 `Params`。`stream_openai`、`wrap_in_quotes`、`max_context_unlocked` 只要出现就展示，包括 `false`（界面为「关闭」）；`names_behavior` 只要出现就展示，包括 `0`。
 - **允许展示的纯文本模板与提示词**：`wi_format`、`scenario_format`、`personality_format`、`impersonation_prompt`、`new_chat_prompt`、`new_group_chat_prompt`、`new_example_chat_prompt`、`continue_nudge_prompt`、`group_nudge_prompt`、`send_if_empty`，以及 `prompts` 白名单子字段（`identifier`、`name`、`role`、`content`、`marker`、`enabled`、`injection_position`、`injection_depth`）和 `prompt_order`。
 - **禁止展示与执行**：`api_key`、`proxy_password`、`reverse_proxy`、`custom_url`、`custom_include_headers`、`custom_include_body`、`custom_exclude_body` 及一切未知扩展/脚本字段均不反序列化、不展示；所有文本以只读 `ui.Text` 呈现，不执行任何脚本或正则。
 
@@ -63,6 +63,6 @@ cd native && GOSUMDB=sum.golang.org gofmt -w resources.go resources_ui.go resour
 
 测试全部使用 `t.TempDir()` 生成的临时真实 PNG/JSON，不读取本机真实用户目录：
 
-- `TestResourcesCatalogAndDecode`：验证世界书目录过滤、对象/数组 `entries` 解码、损坏文件报错；验证 OpenAI 预设白名单解码、编排排序与密钥/代理/脚本字段零泄露；验证角色卡 PNG 的 `zTXt`/`iTXt`/`tEXt` 解码、`ccv3` 优先于损坏的 `chara`、缩略图生成、无元数据及截断 PNG 报错。
+- `TestResourcesCatalogAndDecode`：验证世界书目录过滤、对象/数组 `entries` 解码、损坏文件报错；验证 OpenAI 预设白名单解码、编排排序与密钥/代理/脚本字段零泄露，并确认 `wrap_in_quotes: false`、`names_behavior: 0`、`max_context_unlocked: true` 进入参数，缺省这三项时不进入参数；验证角色卡 PNG 的 `zTXt`/`iTXt`/`tEXt` 解码、`ccv3` 优先于损坏的 `chara`、缩略图生成、无元数据及截断 PNG 报错。
 - `TestPNGMemoryBudgets`：用临时真实 PNG 验证解压后超过 32 MiB 的 `zTXt`/`iTXt` 返回可见错误；文件超过 32 MiB 或单边超过 4096 像素时仍展示角色元数据、不生成缩略图并显示原因；已取消的 `context` 使 `readCharacterCard` 返回 `context.Canceled`。
-- `TestResourcesPageUI`：基于 `ui.NewTester` 无窗驱动 `resourcesPage`，验证 150 条大世界书虚拟列表未全量渲染、左侧中文搜索与切换、条目正文复制、OpenAI 预设界面敏感信息零泄露、角色卡按需解码与开场白复制、窗口缩放（`860×560`）、暗色模式切换，以及全程结束后所有临时文件字节零变更。
+- `TestResourcesPageUI`：基于 `ui.NewTester` 无窗驱动 `resourcesPage`，验证 150 条大世界书虚拟列表未全量渲染、左侧中文搜索与切换、条目正文复制、OpenAI 预设界面展示引号包裹、名称行为与解锁上下文且敏感信息零泄露、角色卡按需解码与开场白复制、窗口缩放（`860×560`）、暗色模式切换，以及全程结束后所有临时文件字节零变更。

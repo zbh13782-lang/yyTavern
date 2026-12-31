@@ -438,6 +438,15 @@ func readOpenAIPreset(path string) (*presetDetail, error) {
 	if wl.StreamOpenAI != nil {
 		detail.Params = append(detail.Params, kvPair{"流式输出", boolLabel(*wl.StreamOpenAI)})
 	}
+	if wl.WrapInQuotes != nil {
+		detail.Params = append(detail.Params, kvPair{"引号包裹", boolLabel(*wl.WrapInQuotes)})
+	}
+	if wl.NamesBehavior != nil {
+		detail.Params = append(detail.Params, kvPair{"名称行为", strconv.Itoa(*wl.NamesBehavior)})
+	}
+	if wl.MaxContextUnlocked != nil {
+		detail.Params = append(detail.Params, kvPair{"解锁上下文", boolLabel(*wl.MaxContextUnlocked)})
+	}
 	if wl.BiasPreset != "" {
 		detail.Params = append(detail.Params, kvPair{"Logit Bias", wl.BiasPreset})
 	}

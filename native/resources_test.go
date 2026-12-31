@@ -34,6 +34,15 @@ func writeTempFile(t *testing.T, root, rel string, data []byte) string {
 	return path
 }
 
+func presetParam(params []kvPair, key string) (string, bool) {
+	for _, item := range params {
+		if item.Key == key {
+			return item.Value, true
+		}
+	}
+	return "", false
+}
+
 func makeBasePNG(t *testing.T) []byte {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
@@ -175,6 +184,9 @@ func TestResourcesCatalogAndDecode(t *testing.T) {
 		"temperature": 0.85,
 		"top_p": 0.95,
 		"stream_openai": true,
+		"wrap_in_quotes": false,
+		"names_behavior": 0,
+		"max_context_unlocked": true,
 		"api_key": "test-only-api-key-value",
 		"proxy_password": "test-only-proxy-password",
 		"reverse_proxy": "https://secret-proxy.example/v1",
@@ -197,6 +209,28 @@ func TestResourcesCatalogAndDecode(t *testing.T) {
 	}
 	if preset.Model != "claude-sonnet-5" || len(preset.Prompts) != 2 || preset.Prompts[0].ID != "chatHistory" || preset.Prompts[1].Enabled {
 		t.Fatalf("预设白名单解析异常：%+v", preset)
+	}
+	for _, want := range []kvPair{{"引号包裹", "关闭"}, {"名称行为", "0"}, {"解锁上下文", "开启"}} {
+		if got, ok := presetParam(preset.Params, want.Key); !ok || got != want.Value {
+			t.Fatalf("预设参数 %s = %q, %v，期望 %q；全部参数 %+v", want.Key, got, ok, want.Value, preset.Params)
+		}
+	}
+	absentPath := writeTempFile(t, root, "OpenAI Settings/缺省字段.json", []byte(`{
+		"chat_completion_source": "openai",
+		"openai_model": "gpt-test",
+		"stream_openai": false
+	}`))
+	absent, err := readOpenAIPreset(absentPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := presetParam(absent.Params, "流式输出"); !ok || got != "关闭" {
+		t.Fatalf("缺省预设的流式输出 = %q, %v", got, ok)
+	}
+	for _, key := range []string{"引号包裹", "名称行为", "解锁上下文"} {
+		if _, ok := presetParam(absent.Params, key); ok {
+			t.Fatalf("缺省字段 %s 仍进入参数：%+v", key, absent.Params)
+		}
 	}
 	serialized := fmt.Sprintf("%+v", preset)
 	for _, forbidden := range []string{"test-only-api-key-value", "test-only-proxy-password", "secret-proxy.example", "private-endpoint.example", "test-only-header-value", "secret_flag", "alert('xss')"} {
@@ -361,6 +395,9 @@ func TestResourcesPageUI(t *testing.T) {
 		"openai_model": "gpt-5.6-terra",
 		"temperature": 0.9,
 		"openai_max_tokens": 4096,
+		"wrap_in_quotes": false,
+		"names_behavior": 0,
+		"max_context_unlocked": true,
 		"api_key": "sk-ui-hidden-secret",
 		"proxy_password": "ui-proxy-secret",
 		"reverse_proxy": "https://hidden-proxy.local",
@@ -410,6 +447,11 @@ func TestResourcesPageUI(t *testing.T) {
 	waitFor(t, w, "默认写作")
 	waitFor(t, w, "核心指令")
 	allTexts := strings.Join(w.Texts(), "\n")
+	for _, visible := range []string{"引号包裹：关闭", "名称行为：0", "解锁上下文：开启"} {
+		if !strings.Contains(allTexts, visible) {
+			t.Fatalf("预设页未显示 %q，当前文本：%s", visible, allTexts)
+		}
+	}
 	for _, secret := range []string{"sk-ui-hidden-secret", "ui-proxy-secret", "hidden-proxy.local"} {
 		if strings.Contains(allTexts, secret) {
 			t.Fatalf("UI 文本中泄露了敏感信息 %q", secret)
