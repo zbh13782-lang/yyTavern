@@ -414,6 +414,17 @@ export function bootstrapTauriMain() {
     }
     runAfterTauriReady(() => import('./services/panel-runtime/install.js')
         .then(({ installPanelRuntime }) => installPanelRuntime()));
+    if (hostPlatform() === 'macos') {
+        runAfterTauriReady(() => import('./services/yy-live/native-reader.js')
+            .then(({ startYyNativeReader }) => startYyNativeReader({
+                platform: 'macos',
+                invoke,
+                eventSource,
+            }))
+            .catch((error) => {
+                console.error('[TauriTavern] Native reader:', error);
+            }));
+    }
 
     if (perfEnabled) {
         readyPromise
