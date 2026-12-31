@@ -42,7 +42,41 @@ stderr 原文：
 2026/12/31 18:32:31 mygo: yytavern/reader.go:50 writes a signal while a component's body, a memo or an effect runs, which should only read (write it in an event handler or a Watch's apply, or derive the value with NewMemo)
 ```
 
-这两行来自 `reader` 里 `Effect` 调用 `reset` 时写入 `status` 与 `focus`。进程没有因此退出。本次验收没有修改 `reader.go`。
+这两行来自 `reader` 里 `Effect` 调用 `reset` 时写入 `status` 与 `focus`。进程没有因此退出。
+
+## 搜索状态写入
+
+### 决策
+
+查询框的值变化时，要清掉已有匹配、当前序号、状态文字和高亮楼层，再接受下一次搜索。「最新」在点击处理函数里做同样的清除，并调用 `ScrollToEnd`。草稿信号由会话路径持有，不进入这条路径。
+
+`ui.Effect` 的跟踪阶段只能读 signal。`reset` 里的 `status.Set` 与 `focus.Set` 因此被记入 stderr。`ui.Watch` 把读取和写入拆开：`compute` 只读 `query`，`apply` 调用原来的 `reset`。`Signal.Set` 在新值与当前值相等时直接返回，首次挂载时对空状态和 `-1` 的写入不会通知订阅者，列表不会因此重建。
+
+查询变化不改变 `library` 里选中的会话或刷新计数，阅读区不应因这次清除而整段重建。
+
+### 回归计划
+
+`native/reader_test.go` 使用临时 JSONL，不读真实存档。覆盖：正文搜索与「下一个」、改查询后状态被清掉、`#楼层`、 「最新」回到末条、滚轮离开末条后再回到末条、切换会话后草稿仍留在原会话。并用 `Tester.OwnedWrites` 确认报告位置不含 `reader.go`。
+
+随后在 `native` 目录执行 `gofmt`、`GOSUMDB=sum.golang.org go vet ./...` 与 `go test -count=1 ./...`。另将当前 `reader.go` 构建到临时目录，旁边放已有 `yy-history`，用临时 JSONL 启动，检查 stderr 不再出现该警告，并只结束本次 PID。不覆盖 `native/dist`。
+
+### 结果
+
+`gofmt -w reader.go reader_test.go` 之后，`go vet ./...` 无输出，`go test -count=1 ./...` 结果为 `ok yytavern 0.998s`。`TestReaderSearchScroll` 与原有 `TestReader` 均在这次运行中通过。
+
+私有二进制路径为 `/tmp/yytavern-reader.ZAUfjR/yyTavern`，由 `go build -trimpath` 生成，未写入 `native/dist`。同目录的 `yy-history` 先记录一次调用，再执行 `src-tauri/target/release/yy-history`。数据目录为 `/tmp/yytavern-demo.84fmQP`，内有合成的角色 JSONL 与群聊 JSONL。
+
+| 项 | 结果 |
+| --- | --- |
+| 本次 PID | 53907 |
+| 3 秒时进程 | 仍在运行 |
+| `yy-history` 调用 | 1 次 |
+| stdout | 0 字节 |
+| stderr | 0 字节 |
+| `writes a signal` | 未出现 |
+| 结束方式 | 向 PID 53907 发送 SIGKILL，随后该 PID 已不存在 |
+
+另一次把同一二进制放进 `/tmp` 下未签名的 `.app` 后，stderr 出现 `sandbox_extension_issue_file_to_process failed ... Operation not permitted`。该次不作为通过记录。通过记录使用的是临时目录中的可执行文件。
 
 ## 无窗基准
 

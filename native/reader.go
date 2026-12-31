@@ -69,10 +69,8 @@ func reader(messages []message, draft *ui.Signal[string]) {
 		status.Set(fmt.Sprintf("%d / %d", pos+1, len(matches)))
 		list.ScrollTo(matches[pos], s.Start)
 	}
-	ui.Effect(func() {
-		query.Get()
-		reset()
-	})
+	// Effect 的跟踪阶段不能写 signal。Watch 只在 apply 里清状态。
+	ui.Watch(query.Get, func(string, string) { reset() })
 	ui.Row().Style(toolbar).Children(func() {
 		ui.Text(fmt.Sprintf("%d 条消息", len(messages))).Style(title)
 		field := ui.TextInput(query).Placeholder("搜索正文或输入 #楼层").OnSubmit(func() { search(1) })
