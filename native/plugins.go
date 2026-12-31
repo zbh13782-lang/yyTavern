@@ -23,13 +23,15 @@ const (
 	runtimeConfigName     = "tauritavern-runtime.json"
 	runtimeConfigMaxBytes = 1 << 20
 	officialBundleID      = "com.tauritavern.client"
-	launchUnconfirmed     = "未能确认 TauriTavern 的安装位置，未打开正式库"
-	launchDataUnknown     = "未能确认 TauriTavern 的数据目录，未打开正式库"
-	launchPending         = "TauriTavern 的数据目录迁移未完成，未打开正式库"
-	launchMissingUser     = "TauriTavern 的 default-user 不存在，未打开正式库"
-	launchRootMissing     = "当前数据目录不存在，未打开正式库"
-	launchWrongRoot       = "当前数据目录不是 TauriTavern 当前的 default-user，未打开正式库"
-	launchUnsupported     = "当前系统不能打开 com.tauritavern.client，未打开正式库"
+	launchExplainer       = "启动已安装的 TauriTavern，应用使用自己的数据目录，不会同步当前会话。"
+	launchUnconfirmed     = "未能确认标准默认目录，未启动已安装的 TauriTavern"
+	launchDataUnknown     = "无法确认数据目录仍是标准默认位置，未启动已安装的 TauriTavern"
+	launchRewritten       = "数据目录已改写，未启动已安装的 TauriTavern"
+	launchPending         = "数据目录迁移未完成，未启动已安装的 TauriTavern"
+	launchRootMissing     = "当前数据目录不存在，未启动已安装的 TauriTavern"
+	launchWrongRoot       = "当前不是标准默认目录，未启动已安装的 TauriTavern"
+	launchPortable        = "标准位置存在便携标记，未启动已安装的 TauriTavern"
+	launchUnsupported     = "当前系统不能打开 com.tauritavern.client，未启动已安装的 TauriTavern"
 	launchFailed          = "打开 com.tauritavern.client 失败，未进入原版扩展环境"
 )
 
@@ -88,6 +90,7 @@ func showPlugins(page pluginPage) {
 		})
 		ui.Box().Style(rule)
 		ui.Text(status).Style(muted, s.Padding(4, 20))
+		ui.Text(launchExplainer).Style(muted, s.Padding(0, 20))
 		if note := officialLaunchRefusal(page.Root); note != "" {
 			ui.Text(note).Style(muted, s.Padding(0, 20))
 		}
@@ -966,10 +969,6 @@ func officialLaunchArgs(root string) ([]string, bool) {
 	return argv, true
 }
 
-func officialLaunchPlan(root string) ([]string, error) {
-	return launchArgsFor(root, "")
-}
-
 func openOfficialExtensionHost(root string) error {
 	argv, err := officialLaunchPlan(root)
 	if err != nil {
@@ -985,6 +984,22 @@ func runLaunch(argv []string) error {
 	return nil
 }
 
+func officialLaunchPlan(root string) ([]string, error) {
+	appRoot, err := standardAppRoot()
+	if err != nil {
+		return nil, err
+	}
+	return launchArgsFor(root, appRoot)
+}
+
+func standardAppRoot() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", errors.New(launchUnconfirmed)
+	}
+	return filepath.Clean(filepath.Join(home, "Library", "Application Support", officialBundleID)), nil
+}
+
 func launchArgsFor(root, appRoot string) ([]string, error) {
 	if runtime.GOOS != "darwin" {
 		return nil, errors.New(launchUnsupported)
@@ -992,48 +1007,77 @@ func launchArgsFor(root, appRoot string) ([]string, error) {
 	if strings.TrimSpace(appRoot) == "" {
 		return nil, errors.New(launchUnconfirmed)
 	}
-	official, err := effectiveDefaultUser(appRoot)
-	if err != nil {
-		return nil, err
-	}
+	appRoot = filepath.Clean(appRoot)
+	standardUser := filepath.Join(appRoot, "data", "default-user")
 	info, err := os.Stat(root)
 	if err != nil || !info.IsDir() {
 		return nil, errors.New(launchRootMissing)
 	}
-	if filepath.Clean(root) != official {
+	// 路径不一致时直接返回，避免读取标准位置里的配置。
+	if filepath.Clean(root) != standardUser {
 		return nil, errors.New(launchWrongRoot)
+	}
+	info, err = os.Stat(appRoot)
+	if err != nil || !info.IsDir() {
+		return nil, errors.New(launchUnconfirmed)
+	}
+	flag, err := os.Stat(filepath.Join(appRoot, "portable.flag"))
+	if err == nil && flag.Mode().IsRegular() {
+		return nil, errors.New(launchPortable)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New(launchUnconfirmed)
+	}
+	if err := rejectRuntimeRewrite(appRoot); err != nil {
+		return nil, err
 	}
 	return []string{"/usr/bin/open", "-b", officialBundleID}, nil
 }
 
-func effectiveDefaultUser(appRoot string) (string, error) {
-	info, err := os.Stat(appRoot)
-	if err != nil || !info.IsDir() {
-		return "", errors.New(launchUnconfirmed)
-	}
+func rejectRuntimeRewrite(appRoot string) error {
 	configPath := filepath.Join(appRoot, runtimeConfigName)
-	info, err = os.Stat(configPath)
-	var dataRoot string
+	info, err := os.Stat(configPath)
 	if errors.Is(err, os.ErrNotExist) {
-		dataRoot = filepath.Join(appRoot, "data")
-	} else if err != nil || !info.Mode().IsRegular() || info.Size() > runtimeConfigMaxBytes {
-		return "", errors.New(launchDataUnknown)
-	} else {
-		raw, err := readRuntimeConfig(configPath)
-		if err != nil {
-			return "", err
-		}
-		dataRoot, err = dataRootFromRuntime(raw)
-		if err != nil {
-			return "", err
-		}
+		return nil
 	}
-	user := filepath.Join(dataRoot, "default-user")
-	info, err = os.Stat(user)
-	if err != nil || !info.IsDir() {
-		return "", errors.New(launchMissingUser)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > runtimeConfigMaxBytes {
+		return errors.New(launchDataUnknown)
 	}
-	return filepath.Clean(user), nil
+	raw, err := readRuntimeConfig(configPath)
+	if err != nil {
+		return err
+	}
+	var cfg struct {
+		Version   *int            `json:"version"`
+		DataRoot  *string         `json:"data_root"`
+		Migration json.RawMessage `json:"migration"`
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	if dec.Decode(&cfg) != nil || dec.More() || cfg.DataRoot == nil {
+		return errors.New(launchDataUnknown)
+	}
+	version := 1
+	if cfg.Version != nil {
+		version = *cfg.Version
+	}
+	if version != 1 {
+		return errors.New(launchDataUnknown)
+	}
+	dataRoot := filepath.Clean(*cfg.DataRoot)
+	if !filepath.IsAbs(dataRoot) {
+		return errors.New(launchDataUnknown)
+	}
+	if dataRoot != filepath.Join(appRoot, "data") {
+		return errors.New(launchRewritten)
+	}
+	migration := strings.TrimSpace(string(cfg.Migration))
+	if migration == "" || migration == "null" {
+		return nil
+	}
+	if !strings.HasPrefix(migration, "{") {
+		return errors.New(launchDataUnknown)
+	}
+	return errors.New(launchPending)
 }
 
 func readRuntimeConfig(path string) ([]byte, error) {
@@ -1047,53 +1091,4 @@ func readRuntimeConfig(path string) ([]byte, error) {
 		return nil, errors.New(launchDataUnknown)
 	}
 	return raw, nil
-}
-
-func dataRootFromRuntime(raw []byte) (string, error) {
-	var cfg struct {
-		Version   *int            `json:"version"`
-		DataRoot  *string         `json:"data_root"`
-		Migration json.RawMessage `json:"migration"`
-	}
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	if err := dec.Decode(&cfg); err != nil || dec.More() || cfg.DataRoot == nil {
-		return "", errors.New(launchDataUnknown)
-	}
-	version := 1
-	if cfg.Version != nil {
-		version = *cfg.Version
-	}
-	if version != 1 {
-		return "", errors.New(launchDataUnknown)
-	}
-	dataRoot := filepath.Clean(*cfg.DataRoot)
-	if !filepath.IsAbs(dataRoot) {
-		return "", errors.New(launchDataUnknown)
-	}
-	migration := strings.TrimSpace(string(cfg.Migration))
-	if migration == "" || migration == "null" {
-		return dataRoot, nil
-	}
-	if !strings.HasPrefix(migration, "{") {
-		return "", errors.New(launchDataUnknown)
-	}
-	var pending struct {
-		From *string `json:"from"`
-	}
-	if json.Unmarshal(cfg.Migration, &pending) != nil || pending.From == nil {
-		return "", errors.New(launchDataUnknown)
-	}
-	source := filepath.Clean(*pending.From)
-	if !filepath.IsAbs(source) {
-		return "", errors.New(launchDataUnknown)
-	}
-	_, err := os.Stat(source)
-	if err == nil || !errors.Is(err, os.ErrNotExist) {
-		return "", errors.New(launchPending)
-	}
-	info, err := os.Stat(filepath.Join(dataRoot, "default-user"))
-	if err != nil || !info.IsDir() {
-		return "", errors.New(launchPending)
-	}
-	return dataRoot, nil
 }

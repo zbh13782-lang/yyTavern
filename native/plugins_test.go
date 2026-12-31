@@ -114,7 +114,7 @@ func TestPluginsPage(t *testing.T) {
 	w := ui.NewTester(func() { pluginsPage(root) }, 1160, 820)
 	defer w.Close()
 	waitFor(t, w, "示例扩展")
-	for _, text := range []string{"1.2.3", "9.9.9", "已安装", "已禁用", "已启用", "未验证", "已验证 0", "已安装 2", "已启用 1", "清单未声明用途", "pkg-store", launchUnconfirmed, "yyTavern 不运行这些扩展，也不改写清单、设置或脚本。"} {
+	for _, text := range []string{"1.2.3", "9.9.9", "已安装", "已禁用", "已启用", "未验证", "已验证 0", "已安装 2", "已启用 1", "清单未声明用途", "pkg-store", launchExplainer, launchWrongRoot, "yyTavern 不运行这些扩展，也不改写清单、设置或脚本。"} {
 		if !w.HasExactText(text) {
 			t.Fatalf("未显示 %q，当前 %v", text, w.Texts())
 		}
@@ -124,13 +124,13 @@ func TestPluginsPage(t *testing.T) {
 			t.Fatalf("界面出现 %s", marker)
 		}
 	}
-	beforeClick := exactCount(w, launchUnconfirmed)
+	beforeClick := exactCount(w, launchWrongRoot)
 	if err := w.Click("打开原版扩展环境"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, w, launchUnconfirmed)
-	if exactCount(w, launchUnconfirmed) != beforeClick+1 {
-		t.Fatalf("点击后拒绝文案数量 %d", exactCount(w, launchUnconfirmed))
+	waitFor(t, w, launchWrongRoot)
+	if exactCount(w, launchWrongRoot) != beforeClick+1 {
+		t.Fatalf("点击后拒绝文案数量 %d", exactCount(w, launchWrongRoot))
 	}
 	if w.HasText("已请求打开 com.tauritavern.client") {
 		t.Fatal("临时目录触发了打开正式应用")
@@ -237,6 +237,7 @@ func TestHelperScripts(t *testing.T) {
 		"单项 开", "单项 关", "单项 未知", "关闭脚本", "缺开关脚本",
 		"已禁用", "已验证 0", "已安装 1", "已启用 0", "acu-shujuku",
 		"脚本开关、清单禁用和实际执行互相独立。",
+		launchExplainer, launchWrongRoot,
 	} {
 		if !w.HasExactText(text) {
 			t.Fatalf("未显示 %q，当前 %v", text, w.Texts())
@@ -247,13 +248,13 @@ func TestHelperScripts(t *testing.T) {
 			t.Fatalf("界面出现 %s", marker)
 		}
 	}
-	beforeClick := exactCount(w, launchUnconfirmed)
+	beforeClick := exactCount(w, launchWrongRoot)
 	if err := w.Click("打开原版扩展环境"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, w, launchUnconfirmed)
-	if exactCount(w, launchUnconfirmed) != beforeClick+1 {
-		t.Fatalf("点击后拒绝文案数量 %d", exactCount(w, launchUnconfirmed))
+	waitFor(t, w, launchWrongRoot)
+	if exactCount(w, launchWrongRoot) != beforeClick+1 {
+		t.Fatalf("点击后拒绝文案数量 %d", exactCount(w, launchWrongRoot))
 	}
 	for path, wantBytes := range before {
 		if !bytes.Equal(wantBytes, fileBytes(t, path)) {
@@ -596,74 +597,74 @@ func TestOfficialLaunch(t *testing.T) {
 	if err := os.MkdirAll(user, 0700); err != nil {
 		t.Fatal(err)
 	}
-	writePluginFile(t, app, "portable.flag", "SECRET_PORTABLE_FLAG")
 	argv, err := launchArgsFor(user, app)
 	assertLaunchOK(t, argv, err)
-	for _, part := range argv {
-		if strings.Contains(part, "SECRET_PORTABLE_FLAG") || strings.Contains(part, app) {
-			t.Fatalf("%v", argv)
-		}
-	}
 	argv, err = launchArgsFor(user+string(filepath.Separator)+".", app)
+	assertLaunchOK(t, argv, err)
+
+	writePluginFile(t, app, "portable.flag", "SECRET_PORTABLE_FLAG")
+	_, err = launchArgsFor(user, app)
+	assertLaunchError(t, err, launchPortable, app, user, "SECRET_PORTABLE_FLAG")
+	if err := os.Remove(filepath.Join(app, "portable.flag")); err != nil {
+		t.Fatal(err)
+	}
+	argv, err = launchArgsFor(user, app)
 	assertLaunchOK(t, argv, err)
 
 	other := t.TempDir()
 	_, err = launchArgsFor(other, app)
 	assertLaunchError(t, err, launchWrongRoot, app, other, user)
-
 	missingRoot := filepath.Join(t.TempDir(), "missing-root")
 	_, err = launchArgsFor(missingRoot, app)
 	assertLaunchError(t, err, launchRootMissing, app, missingRoot)
-
 	link := filepath.Join(t.TempDir(), "linked-user")
 	if err := os.Symlink(user, link); err != nil {
 		t.Fatal(err)
 	}
 	_, err = launchArgsFor(link, app)
 	assertLaunchError(t, err, launchWrongRoot, app, link, user)
-
 	_, err = launchArgsFor(user, "")
 	assertLaunchError(t, err, launchUnconfirmed, app, user)
 	_, err = launchArgsFor(user, "   ")
 	assertLaunchError(t, err, launchUnconfirmed, app, user)
-	_, err = launchArgsFor(user, filepath.Join(t.TempDir(), "no-app"))
-	assertLaunchError(t, err, launchUnconfirmed, app, user)
-	argv, ok := officialLaunchArgs(user)
-	if ok || argv != nil {
-		t.Fatalf("未传入安装根仍允许打开 %v", argv)
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
 	}
+	_, err = officialLaunchPlan(t.TempDir())
+	assertLaunchError(t, err, launchWrongRoot, home, "Application Support", runtimeConfigName, app)
 
 	writePluginFile(t, app, runtimeConfigName, `{"data_root":"data"}`)
 	_, err = launchArgsFor(user, app)
 	assertLaunchError(t, err, launchDataUnknown, app, user)
 
+	same := filepath.Dir(app) + "/extra/../" + filepath.Base(app) + "/data"
+	writePluginFile(t, app, runtimeConfigName, fmt.Sprintf(`{"data_root":%q}`, same))
+	argv, err = launchArgsFor(user, app)
+	assertLaunchOK(t, argv, err)
+
 	moved := t.TempDir()
-	movedUser := filepath.Join(moved, "default-user")
-	if err := os.MkdirAll(movedUser, 0700); err != nil {
+	if err := os.MkdirAll(filepath.Join(moved, "default-user"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	configured := filepath.Dir(moved) + "/extra/../" + filepath.Base(moved)
-	writePluginFile(t, app, runtimeConfigName, fmt.Sprintf(`{"data_root":%q}`, configured))
-	argv, err = launchArgsFor(movedUser, app)
-	assertLaunchOK(t, argv, err)
-	_, err = launchArgsFor(user, app)
-	assertLaunchError(t, err, launchWrongRoot, app, user, moved)
-
-	writePluginFile(t, app, runtimeConfigName, fmt.Sprintf(`{"version":2,"data_root":%q}`, moved))
-	_, err = launchArgsFor(movedUser, app)
-	assertLaunchError(t, err, launchDataUnknown, app, moved)
-
 	writePluginFile(t, app, runtimeConfigName, fmt.Sprintf(`{"data_root":%q}`, moved))
-	argv, err = launchArgsFor(movedUser, app)
-	assertLaunchOK(t, argv, err)
+	_, err = launchArgsFor(user, app)
+	assertLaunchError(t, err, launchRewritten, app, user, moved)
+	_, err = launchArgsFor(filepath.Join(moved, "default-user"), app)
+	assertLaunchError(t, err, launchWrongRoot, app, moved)
+
+	writePluginFile(t, app, runtimeConfigName, fmt.Sprintf(`{"version":2,"data_root":%q}`, filepath.Join(app, "data")))
+	_, err = launchArgsFor(user, app)
+	assertLaunchError(t, err, launchDataUnknown, app, moved)
 
 	writePluginFile(t, app, runtimeConfigName, `{"data_root":`)
-	_, err = launchArgsFor(movedUser, app)
-	assertLaunchError(t, err, launchDataUnknown, app, moved)
+	_, err = launchArgsFor(user, app)
+	assertLaunchError(t, err, launchDataUnknown, app, user)
 
 	secret := "SECRET_RUNTIME_PATH"
-	writePluginFile(t, app, runtimeConfigName, fmt.Sprintf(`{"data_root":%q,"migration_error":%q}`, moved, secret))
-	argv, err = launchArgsFor(movedUser, app)
+	writePluginFile(t, app, runtimeConfigName, fmt.Sprintf(`{"data_root":%q,"migration_error":%q}`, filepath.Join(app, "data"), secret))
+	argv, err = launchArgsFor(user, app)
 	assertLaunchOK(t, argv, err)
 	for _, part := range argv {
 		if strings.Contains(part, secret) {
@@ -673,33 +674,21 @@ func TestOfficialLaunch(t *testing.T) {
 
 	from := filepath.Join(t.TempDir(), "migration-source")
 	configPath := filepath.Join(app, runtimeConfigName)
-	writePluginFile(t, app, runtimeConfigName, fmt.Sprintf(`{"version":1,"data_root":%q,"migration":{"from":%q},"migration_error":%q}`, moved, from, secret))
+	writePluginFile(t, app, runtimeConfigName, fmt.Sprintf(`{"version":1,"data_root":%q,"migration":{"from":%q},"migration_error":%q}`, filepath.Join(app, "data"), from, secret))
 	before := fileBytes(t, configPath)
-	argv, err = launchArgsFor(movedUser, app)
-	assertLaunchOK(t, argv, err)
+	_, err = launchArgsFor(user, app)
+	assertLaunchError(t, err, launchPending, app, user, from, secret)
 	if !bytes.Equal(before, fileBytes(t, configPath)) {
 		t.Fatal("迁移标记被改写")
 	}
-
 	if err := os.MkdirAll(from, 0700); err != nil {
 		t.Fatal(err)
 	}
-	_, err = launchArgsFor(movedUser, app)
-	assertLaunchError(t, err, launchPending, app, moved, from, secret)
+	_, err = launchArgsFor(user, app)
+	assertLaunchError(t, err, launchPending, app, from, secret)
 	if !bytes.Equal(before, fileBytes(t, configPath)) {
 		t.Fatal("迁移标记被改写")
 	}
-
-	emptyData := t.TempDir()
-	writePluginFile(t, app, runtimeConfigName, fmt.Sprintf(`{"data_root":%q,"migration":{"from":%q}}`, emptyData, filepath.Join(t.TempDir(), "absent-from")))
-	_, err = launchArgsFor(filepath.Join(emptyData, "default-user"), app)
-	assertLaunchError(t, err, launchPending, app, emptyData)
-
-	fileUserRoot := t.TempDir()
-	writePluginFile(t, fileUserRoot, "default-user", "not-a-directory")
-	writePluginFile(t, app, runtimeConfigName, fmt.Sprintf(`{"data_root":%q}`, fileUserRoot))
-	_, err = launchArgsFor(filepath.Join(fileUserRoot, "default-user"), app)
-	assertLaunchError(t, err, launchMissingUser, app, fileUserRoot)
 
 	if err := os.Remove(configPath); err != nil {
 		t.Fatal(err)
@@ -712,12 +701,12 @@ func TestOfficialLaunch(t *testing.T) {
 	if err := os.RemoveAll(configPath); err != nil {
 		t.Fatal(err)
 	}
-	raw := fmt.Sprintf(`{"version":1,"data_root":%q,"migration_error":"%s"}`, moved, strings.Repeat("x", runtimeConfigMaxBytes))
+	raw := fmt.Sprintf(`{"version":1,"data_root":%q,"migration_error":"%s"}`, filepath.Join(app, "data"), strings.Repeat("x", runtimeConfigMaxBytes))
 	if err := os.WriteFile(configPath, []byte(raw), 0600); err != nil {
 		t.Fatal(err)
 	}
-	_, err = launchArgsFor(movedUser, app)
-	assertLaunchError(t, err, launchDataUnknown, app, moved)
+	_, err = launchArgsFor(user, app)
+	assertLaunchError(t, err, launchDataUnknown, app, user)
 
 	err = runLaunch([]string{"/usr/bin/false"})
 	assertLaunchError(t, err, launchFailed, "exit status", "false")
