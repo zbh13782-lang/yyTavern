@@ -93,6 +93,7 @@ test('composer send reads the draft twice, then clears it', async () => {
         assert.deepEqual(reads, ['first', 'second {{user}}']);
         assert.equal(user.text, 'second {{user}}');
         assert.equal(user.clearComposer, true);
+        assert.equal(user.attachPendingFiles, true);
         if (user.clearComposer) {
             fs.writeFileSync(draftPath, '');
         }
@@ -139,6 +140,7 @@ test('provided send keeps the composer draft and the captured text', async () =>
         assert.equal(result.stopped, false);
         assert.equal(result.command.slashClearsComposer, false);
         assert.equal(result.user.clearComposer, false);
+        assert.equal(result.user.attachPendingFiles, false);
         assert.equal(result.user.text, 'from native {{user}}');
         assert.equal(readDraft(dir), 'unsent draft');
         assert.equal(fs.readFileSync(path.join(dir, 'accepted-text.txt'), 'utf8'), 'from native {{user}}');
@@ -147,18 +149,27 @@ test('provided send keeps the composer draft and the captured text', async () =>
     }
 });
 
-test('provided slash command does not clear the composer draft', async () => {
+test('provided slash command is rejected before generation and leaves the draft', async () => {
     const api = await importFresh();
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yy-normal-send-'));
     try {
         const identity = { characterId: '4', chatId: 'main.jsonl' };
         writeIdentity(dir, identity);
         writeDraft(dir, 'keep this draft');
-        const provided = api.createProvidedNormalSend({ text: '/echo hi', identity });
-        const result = runNormalSend(api, dir, provided);
-        assert.equal(result.stopped, true);
-        assert.equal(result.command.text, '/echo hi');
-        assert.equal(result.command.slashClearsComposer, false);
+        for (const text of ['/echo hi', '  /send note.txt', '/gen', '/ask', '/trigger', '/']) {
+            assert.equal(api.isChatInputSlashCommand(text), true);
+            assert.throws(
+                () => api.createProvidedNormalSend({ text, identity }),
+                /slash commands/,
+            );
+        }
+        assert.equal(api.isChatInputSlashCommand('hello /not'), false);
+        assert.equal(api.isChatInputSlashCommand(''), false);
+        assert.equal(api.isChatInputSlashCommand('   '), false);
+        const provided = api.createProvidedNormalSend({ text: 'hello /not', identity });
+        assert.equal(provided.text, 'hello /not');
+        const empty = api.createProvidedNormalSend({ text: '', identity });
+        assert.equal(empty.text, '');
         assert.equal(readDraft(dir), 'keep this draft');
         assert.equal(fs.existsSync(path.join(dir, 'accepted-text.txt')), false);
     } finally {
@@ -272,6 +283,78 @@ test('provided send rejects forged input, missing identity, groups, and non-comp
         }));
         assert.equal(readDraft(dir), 'draft');
     } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('pending composer file is read only when the send owns the draft', async () => {
+    const api = await importFresh();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yy-normal-send-file-'));
+    const filePath = path.join(dir, 'note.txt');
+    fs.writeFileSync(filePath, 'webpage attachment');
+    const { chromium } = await import('playwright');
+    const browser = await chromium.launch({ headless: true });
+    try {
+        const page = await browser.newPage();
+        await page.setContent(`<!DOCTYPE html>
+            <form id="file_form" class="wide100p">
+                <input id="file_form_input" type="file" multiple hidden>
+                <span class="file_name"></span>
+            </form>`);
+        await page.locator('#file_form_input').setInputFiles(filePath);
+        await page.evaluate(() => {
+            const input = document.getElementById('file_form_input');
+            const form = document.getElementById('file_form');
+            const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'files');
+            let reads = 0;
+            let resets = 0;
+            Object.defineProperty(input, 'files', {
+                configurable: true,
+                get() {
+                    reads += 1;
+                    return descriptor.get.call(this);
+                },
+            });
+            form.addEventListener('reset', () => {
+                resets += 1;
+                form.classList.add('displayNone');
+            });
+            window.__composerFileProbe = () => ({
+                reads,
+                resets,
+                length: descriptor.get.call(input).length,
+                name: descriptor.get.call(input)[0]?.name ?? '',
+                className: form.className,
+            });
+        });
+
+        const skipped = await page.evaluate(api.normalSendHasPendingComposerFile, false);
+        const afterSkip = await page.evaluate(() => window.__composerFileProbe());
+        assert.equal(skipped, false);
+        assert.equal(afterSkip.reads, 0);
+        assert.equal(afterSkip.resets, 0);
+        assert.equal(afterSkip.length, 1);
+        assert.equal(afterSkip.name, 'note.txt');
+        assert.equal(afterSkip.className, 'wide100p');
+
+        const owned = await page.evaluate(api.normalSendHasPendingComposerFile, true);
+        const afterRead = await page.evaluate(() => window.__composerFileProbe());
+        assert.equal(owned, true);
+        assert.equal(afterRead.reads, 1);
+        assert.equal(afterRead.resets, 0);
+        assert.equal(afterRead.length, 1);
+        assert.equal(afterRead.name, 'note.txt');
+        assert.equal(afterRead.className, 'wide100p');
+
+        await page.evaluate(() => {
+            document.getElementById('file_form_input').remove();
+        });
+        const missingOwned = await page.evaluate(api.normalSendHasPendingComposerFile, true);
+        const missingSkipped = await page.evaluate(api.normalSendHasPendingComposerFile, false);
+        assert.equal(missingOwned, false);
+        assert.equal(missingSkipped, false);
+    } finally {
+        await browser.close();
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });

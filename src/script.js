@@ -409,6 +409,8 @@ import {
     ChatChangedBeforeSendError,
     assertProvidedNormalSendApplicable,
     assertProvidedSendStillCurrent,
+    isChatInputSlashCommand,
+    normalSendHasPendingComposerFile,
     readNormalSendInput,
     resolveNormalSendCommandInput,
     resolveNormalSendUserText,
@@ -2445,7 +2447,7 @@ async function generateFromChatInput() {
         // "Continue on send" is activated when the user hits "send" (or presses enter) on an empty chat box, and the last
         // message was sent from a character (not the user or the system).
         const textareaText = String($('#send_textarea').val());
-        const isSlashCommand = textareaText.trim().startsWith('/');
+        const isSlashCommand = isChatInputSlashCommand(textareaText);
         const lastMessage = chat.at(-1);
         if (power_user.continue_on_send &&
             !hasPendingFileAttachment() &&
@@ -3980,7 +3982,7 @@ export async function generateQuietPrompt({ quietPrompt = '', quietToLoud = fals
  * @returns {Promise<boolean>} Whether the message sending was interrupted
  */
 export async function processCommands(message, { clearChatInput = true } = {}) {
-    if (!message || !message.trim().startsWith('/')) {
+    if (!isChatInputSlashCommand(message)) {
         return false;
     }
     await executeSlashCommandsOnChatInput(message, {
@@ -5512,6 +5514,7 @@ async function GenerateInternal(type, options = {}, dryRun = false) {
     const lastMessage = chat.at(-1);
 
     let textareaText;
+    let attachPendingFiles = true;
     if (type !== 'regenerate' && type !== 'swipe' && type !== 'quiet' && !isImpersonate && !dryRun && !depth) {
         is_send_press = true;
         const userInput = resolveNormalSendUserText({
@@ -5520,6 +5523,7 @@ async function GenerateInternal(type, options = {}, dryRun = false) {
             readComposer: () => $('#send_textarea').val(),
         });
         textareaText = userInput.text;
+        attachPendingFiles = userInput.attachPendingFiles;
         if (userInput.clearComposer) {
             $('#send_textarea').val('')[0].dispatchEvent(new Event('input', { bubbles: true }));
         }
@@ -5566,16 +5570,16 @@ async function GenerateInternal(type, options = {}, dryRun = false) {
         'continue',
     ];
     //for normal messages sent from user..
-    if ((textareaText != '' || (hasPendingFileAttachment() && !noAttachTypes.includes(type))) && !automatic_trigger && type !== 'quiet' && !dryRun && !depth) {
+    if ((textareaText != '' || (normalSendHasPendingComposerFile(attachPendingFiles) && !noAttachTypes.includes(type))) && !automatic_trigger && type !== 'quiet' && !dryRun && !depth) {
         // If user message contains no text other than bias - send as a system message
         if (messageBias && !removeMacros(textareaText)) {
             sendSystemMessage(system_message_types.GENERIC, ' ', { bias: messageBias });
         } else {
-            await sendMessageAsUserAtProviderBarrier(textareaText, messageBias);
+            await sendMessageAsUserAtProviderBarrier(textareaText, messageBias, attachPendingFiles);
         }
     } else if (textareaText == '' && !automatic_trigger && !dryRun && [undefined, 'normal'].includes(type) && main_api == 'openai' && oai_settings.send_if_empty.trim().length > 0 && !depth) {
         // Use send_if_empty if set and the user message is empty. Only when sending messages normally
-        await sendMessageAsUserAtProviderBarrier(oai_settings.send_if_empty.trim(), messageBias);
+        await sendMessageAsUserAtProviderBarrier(oai_settings.send_if_empty.trim(), messageBias, attachPendingFiles);
     }
 
     const characterFields = getCharacterCardFields();
@@ -7422,9 +7426,10 @@ export function removeMacros(str) {
  * @param {string} [name] Name of the user sending the message. Defaults to name1.
  * @param {string} [avatar] Avatar of the user sending the message. Defaults to user_avatar.
  * @param {string} [commitReason] Current/history scheduling reason.
+ * @param {boolean} [attachPendingFiles=true] When false, leave the webpage file draft unread and unsent.
  * @returns {Promise<any>} A promise that resolves to the message when it is inserted.
  */
-export async function sendMessageAsUser(messageText, messageBias, insertAt = null, compact = false, name = name1, avatar = user_avatar, commitReason = CHAT_COMMIT_REASON.MUTATION) {
+export async function sendMessageAsUser(messageText, messageBias, insertAt = null, compact = false, name = name1, avatar = user_avatar, commitReason = CHAT_COMMIT_REASON.MUTATION, attachPendingFiles = true) {
     messageText = getRegexedString(messageText, regex_placement.USER_INPUT);
 
     const message = {
@@ -7452,7 +7457,11 @@ export async function sendMessageAsUser(messageText, messageBias, insertAt = nul
         message.mes = removeMacros(message.mes);
     }
 
-    await populateFileAttachment(message);
+    // populateFileAttachment reads #file_form_input, uploads, and resets #file_form in finally.
+    // That reset hides the attachment bar. A provided send does not own this draft.
+    if (attachPendingFiles) {
+        await populateFileAttachment(message);
+    }
     statMesProcess(message, 'user', characters, this_chid, '');
 
     chat_metadata.tainted = true;
@@ -7480,7 +7489,7 @@ export async function sendMessageAsUser(messageText, messageBias, insertAt = nul
     return message;
 }
 
-export function sendMessageAsUserAtProviderBarrier(messageText, messageBias) {
+export function sendMessageAsUserAtProviderBarrier(messageText, messageBias, attachPendingFiles = true) {
     return sendMessageAsUser(
         messageText,
         messageBias,
@@ -7489,6 +7498,7 @@ export function sendMessageAsUserAtProviderBarrier(messageText, messageBias) {
         name1,
         user_avatar,
         CHAT_COMMIT_REASON.PROVIDER_BARRIER,
+        attachPendingFiles,
     );
 }
 

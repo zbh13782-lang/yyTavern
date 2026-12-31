@@ -1,7 +1,8 @@
 /**
  * Normal-send text is either read live from the composer or supplied with the
  * chat identity captured at acquisition time. Processing must not clear a draft
- * it does not own, and must not apply a supplied text after that chat changes.
+ * it does not own, must not read or reset that draft's pending files, and must
+ * not apply a supplied text after that chat changes.
  */
 
 export class ChatChangedBeforeSendError extends Error {
@@ -68,12 +69,27 @@ export function sameChatIdentity(left, right) {
 }
 
 /**
+ * Webpage chat input treats trimmed text that starts with "/" as a slash command.
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function isChatInputSlashCommand(text) {
+    return typeof text === 'string' && text.trim().startsWith('/');
+}
+
+/**
  * @param {{ text: string, identity: { groupId?: unknown, characterId?: unknown, chatId?: unknown } }} input
  * @returns {ProvidedNormalSend}
  */
 export function createProvidedNormalSend({ text, identity } = {}) {
     if (typeof text !== 'string') {
         throw new TypeError('provided normal send text must be a string');
+    }
+    // Captured slash commands run against the shared composer. /send calls sendMessageAsUser
+    // and consumes pending files; /gen, /ask, and /trigger clear #send_textarea.
+    // v1 rejects every such command before Generate. Slash commands get their own input context later.
+    if (isChatInputSlashCommand(text)) {
+        throw new TypeError('provided normal send does not accept slash commands');
     }
     const captured = Object.freeze(captureChatIdentity(identity));
     if (captured.chatId == null || (captured.groupId == null && captured.characterId == null)) {
@@ -172,18 +188,39 @@ export function resolveNormalSendCommandInput({ provided, currentIdentity, readC
  *   currentIdentity: { groupId?: unknown, characterId?: unknown, chatId?: unknown },
  *   readComposer: () => unknown,
  * }} input
- * @returns {{ text: string, clearComposer: boolean }}
+ * @returns {{ text: string, clearComposer: boolean, attachPendingFiles: boolean }}
  */
 export function resolveNormalSendUserText({ provided, currentIdentity, readComposer }) {
     if (!provided) {
         return {
             text: String(readComposer()),
             clearComposer: true,
+            attachPendingFiles: true,
         };
     }
     assertProvidedSendStillCurrent(provided, currentIdentity);
     return {
         text: provided.text,
         clearComposer: false,
+        attachPendingFiles: false,
     };
+}
+
+/**
+ * Whether this send consumes the webpage file draft.
+ * A provided send passes false and does not touch #file_form_input.
+ * hasPendingFileAttachment always reads, and chats.js imports script.js, so this module cannot call it.
+ * When attachPendingFiles is true, the check matches that helper.
+ * @param {boolean} attachPendingFiles
+ * @returns {boolean}
+ */
+export function normalSendHasPendingComposerFile(attachPendingFiles) {
+    if (!attachPendingFiles) {
+        return false;
+    }
+    const fileInput = document.getElementById('file_form_input');
+    if (!(fileInput instanceof HTMLInputElement)) {
+        return false;
+    }
+    return fileInput.files.length > 0;
 }
