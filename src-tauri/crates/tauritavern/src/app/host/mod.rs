@@ -53,6 +53,10 @@ pub(crate) fn run() {
                     webview
                         .state::<Arc<AgentExtensionTools>>()
                         .clear_page(webview.label());
+                    // Reload drops the held projection and ends with `changed`, so the child may subscribe again.
+                    crate::presentation::commands::yy_native_reader_commands::on_main_page_started(
+                        webview,
+                    );
                 }
                 close_page_resources::<ByteResource>(webview);
                 close_page_resources::<SwipeSourceResource>(webview);

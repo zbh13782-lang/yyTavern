@@ -8591,6 +8591,7 @@ dependencies = [
  "webkit2gtk",
  "webview2-com",
  "windows 0.62.2",
+ "yy-native-reader",
  "zip",
 ]
 
@@ -10919,6 +10920,17 @@ dependencies = [
  "serde_json",
  "tokio",
  "tt-adapter-storage-core",
+]
+
+[[package]]
+name = "yy-native-reader"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tracing",
 ]
 
 [[package]]

@@ -73,6 +73,10 @@ pub(super) fn handle_run_event(app_handle: &tauri::AppHandle, event: tauri::RunE
         });
     }
 
+    if matches!(&event, tauri::RunEvent::Exit) {
+        crate::presentation::commands::yy_native_reader_commands::shutdown(app_handle);
+    }
+
     // AppState may not exist if startup failed or the user exits during async
     // initialization, so this must remain `try_state` rather than `state`.
     if matches!(
