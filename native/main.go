@@ -26,7 +26,7 @@ func main() {
 	mygo.App.WhenReady(func() {
 		mygo.NewWindow(mygo.WindowOptions{
 			Title: "yyTavern", Width: 1160, Height: 820, MinWidth: 860, MinHeight: 560,
-			Content: ui.View(func() { library(*root, helper) }),
+			Content: ui.View(func() { navigate(*root, helper) }),
 		})
 	})
 	if err := mygo.App.Run(); err != nil {
