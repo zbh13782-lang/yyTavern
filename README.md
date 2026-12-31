@@ -1,258 +1,109 @@
-<div align="center">
+# yyTavern
 
-<img src="docs/images/tauritavern-readme-hero.webp" alt="TauriTavern" width="720">
+yyTavern 在 [TauriTavern](https://github.com/Darkatse/TauriTavern) 2.5.0 源码上为 macOS 增加 [MyGo](https://github.com/egoist/mygo) 原生界面。下文把 TauriTavern 2.5.0 称为 TT。当前工作分支是 `yy/macos`。许可为 [AGPL-3.0](LICENSE)。
 
+本文件是仓库入口。迁移决策见 [docs/yyTavern/README.md](docs/yyTavern/README.md)。阶段验收见 [docs/yyTavern/roadmap.md](docs/yyTavern/roadmap.md)。组件哈希与缺口见 [docs/yyTavern/handoff.md](docs/yyTavern/handoff.md)。行为目标见 [docs/yyTavern/parity.md](docs/yyTavern/parity.md)。
 
-# TauriTavern
+状态只用三个词，定义在路线图中：
 
-**SillyTavern 的原生应用 —— 桌面与移动，开箱即用**
+- **已提交**：提交在某条分支上，尚未进入 `yy/macos`。
+- **已集成**：提交已进入 `yy/macos`，尚无对应验收证据。
+- **已验证**：在集成后的主树上执行了验收命令或实机检查，并记录了命令、环境与结果。
 
-**简体中文** · [English](README.en.md) · [日本語](README.ja.md) · [Русский](README.ru.md) · [Português (Brasil)](README.pt-BR.md)
+路线图写明：只写“已提交”的项目不得表述为已完成；阶段在验收条件全部有证据且达到“已验证”后才算完成。当前交接表里的组件均未标为已验证。目标包含扩展与脚本的全部行为条目；当前交付停在只读。
 
-[下载](https://tauritavern.github.io/downloads/) · [文档](https://tauritavern.github.io/) · [Releases](https://github.com/Darkatse/TauriTavern/releases) · [Issues](https://github.com/Darkatse/TauriTavern/issues)
+`README.en.md`、`README.ja.md`、`README.ru.md`、`README.pt-BR.md` 保留上游 TauriTavern 宣传稿。其中的下载、徽章、包管理器安装和 Canary 说明不描述本仓库。
 
-[![Release](https://img.shields.io/github/v/release/Darkatse/TauriTavern?style=flat-square&color=1f9d96)](https://github.com/Darkatse/TauriTavern/releases/latest)
-[![License](https://img.shields.io/github/license/Darkatse/TauriTavern?style=flat-square)](LICENSE)
-[![Stars](https://img.shields.io/github/stars/Darkatse/TauriTavern?style=flat-square&labelColor=black&color=ffcb47)](https://github.com/Darkatse/TauriTavern/stargazers)
-[![Platforms](https://img.shields.io/badge/platforms-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux%20%C2%B7%20Android%20%C2%B7%20iOS-1f9d96?style=flat-square)](https://tauritavern.github.io/downloads/)
-<br/>
-[![Telegram](https://img.shields.io/badge/Telegram-%E7%BE%A4%E7%BB%84-26A5E4?style=flat-square&logo=telegram&logoColor=white)](https://t.me/TauriTavern)
-[![Discord](https://img.shields.io/badge/Discord-%E7%A4%BE%E5%8C%BA-5865F2?style=flat-square&logo=discord&logoColor=white)](https://discord.gg/hn57aFGe8h)
-[![Issues](https://img.shields.io/github/issues/Darkatse/TauriTavern?style=flat-square&logo=github)](https://github.com/Darkatse/TauriTavern/issues)
-[![Canary](https://img.shields.io/github/actions/workflow/status/Darkatse/TauriTavern/canary-release.yml?style=flat-square&logo=githubactions&label=canary)](https://github.com/Darkatse/TauriTavern/actions/workflows/canary-release.yml)
+## 已集成、未验证
 
-</div>
+下列能力已在主树，阶段验收尚未记录。
 
-<p align="center"><sub>感谢 <a href="https://github.com/shiyue137">@shiyue137</a> 为 TauriTavern 设计 Logo 💛</sub></p>
+- **会话阅读。** `native/` 扫描数据目录中的 `chats/` 与 `group chats/`，用同目录的 `yy-history` 读取选中的 JSONL。消息列表按需挂载，支持筛选、`#楼层` 跳转、正文搜索、回到底部和单条复制。草稿按会话路径留在内存中，关闭窗口后释放。颜色跟随系统明暗。窗口默认 `1160×820`，最小 `860×560`。
+- **资源库。** 只读浏览世界书、OpenAI 预设和角色卡。见 [docs/yyTavern/resources.md](docs/yyTavern/resources.md)。
+- **插件清单。** 只扫描已安装扩展的清单、`disabledExtensions` 和酒馆助手脚本的分层开关。见 [docs/yyTavern/plugins.md](docs/yyTavern/plugins.md)。
+- **页面投影与扩展抽屉。** 页面侧按只读协议准备静态文本，并有按当前会话点击已有扩展抽屉开关的接线。见 [docs/yyTavern/live.md](docs/yyTavern/live.md)。与 TT 的联调未验证。
+- **普通输入。** TT 页面内已捕获的普通发送跳过网页待发附件，进入生成前拒绝斜杠命令。见 [docs/yyTavern/generation.md](docs/yyTavern/generation.md)。该路径未接入 `native/`，写回未验证。
+- **隔离 WebView 记录。** 隔离标识下主窗口与弹窗使用非持久 WebView 的改动已进入主树，待复核。见 [docs/yyTavern/e2e.md](docs/yyTavern/e2e.md)。该记录不代替插件执行、写回或与 TT 的联调。
+- **macOS 应用包。** `make -C native app` 组装 `native/dist/yyTavern.app` 并做 ad-hoc 签名校验。重新打包尚未写入阶段 1 验收记录。
+- **既有测量。** [docs/yyTavern/verification.md](docs/yyTavern/verification.md) 记录过一次 3 秒启动和 1245 条合成会话的无窗基准。该次打包应用的 stderr 含修复前的 Effect 写入。修复后的实机 stderr 尚未复测。实际 Metal 帧率尚未测量。无窗耗时与实际 Metal 帧率分开记录。
 
-## 下载
+## 尚未打通
 
-<div align="center">
+- 主树原生界面不发送、编辑、删除、重生成或切换 Swipe，也不写回 JSONL。
+- `yy-history` 一次读取整份 JSONL，尚未使用存储层的倒序分页接口。
+- Rust 父进程与 `yyTavern --tt-stdio` 子进程尚未一起进入主树。主树上的页面投影尚未与 TT 联调。
+- 模型请求、世界书、宏、正则、斜杠命令和第三方扩展仍由 TT 的 JavaScript 内核执行。原生界面尚未把这些结果接成可发送的会话。
+- 真实执行插件未验证。清单识别和手动打开已安装的 TauriTavern 都不算兼容通过。档案见 [docs/yyTavern/compatibility.md](docs/yyTavern/compatibility.md)。扩展继续在 TT 主 WebView 中执行的决定见 [docs/yyTavern/extension-runtime.md](docs/yyTavern/extension-runtime.md)。
 
-[![⬇ 下载 TauriTavern](https://img.shields.io/badge/%E2%AC%87_%E4%B8%8B%E8%BD%BD-TauriTavern-1f9d96?style=for-the-badge)](https://tauritavern.github.io/downloads/)
+## 只读与插件
 
-**自动识别你的设备 · 一键获取最新稳定版**
+原生三页的顶栏是会话、资源、插件。
 
-[![Windows](https://custom-icon-badges.demolab.com/badge/Windows-0078D6?logo=windows11&logoColor=white&style=flat-square)](https://tauritavern.github.io/downloads/platforms/)
-[![macOS](https://img.shields.io/badge/macOS-000000?style=flat-square&logo=apple&logoColor=white)](https://tauritavern.github.io/downloads/platforms/)
-[![Linux](https://img.shields.io/badge/Linux-FCC624?style=flat-square&logo=linux&logoColor=black)](https://tauritavern.github.io/downloads/platforms/)
-[![Android](https://img.shields.io/badge/Android-3DDC84?style=flat-square&logo=android&logoColor=white)](https://tauritavern.github.io/downloads/platforms/)
-[![iOS TestFlight](https://img.shields.io/badge/iOS-TestFlight-0D96F6?style=flat-square&logo=apple&logoColor=white)](https://testflight.apple.com/join/gpqAdeTm)
-[![HarmonyOS Beta](https://img.shields.io/badge/HarmonyOS-Beta-000000?style=flat-square&logo=harmonyos&logoColor=white)](https://tauritavern.github.io/downloads/platforms/)
+插件页读取清单白名单字段和设置里的禁用项，不读取脚本正文，不执行脚本，不改写清单或设置。每一行的已验证计数保持为 0。脚本区固定显示未执行。
 
-[全部平台下载](https://tauritavern.github.io/downloads/platforms/) · [GitHub Releases](https://github.com/Darkatse/TauriTavern/releases)
+按钮「打开原版扩展环境」只在当前数据目录就是本机标准默认目录、该目录存在，且没有便携标记或数据根改写时，执行 `/usr/bin/open -b com.tauritavern.client`。启动的是已经安装的 TauriTavern，它使用自己的数据目录，不加载 yyTavern 当前会话里的扩展。路径不符时只显示原因，不调用 `open`。
 
-</div>
+生成、世界书、宏、模板、扩展事件和聊天写入的权威仍是 TT。原生侧不另建一套可写聊天状态。
 
-<details>
-<summary><b>📦 使用包管理器安装</b>（Windows · macOS · Linux）</summary>
+## 数据目录
 
-### Windows · WinGet
+`native/main.go` 的 `-data` 默认指向：
 
-在 PowerShell 中运行：
+`$HOME/Library/Application Support/com.tauritavern.client/data/default-user`
 
-```powershell
-winget install --id TauriTavern.TauriTavern
-```
+这是已安装 TT 的用户目录，里面有聊天、预设、角色卡、扩展和设置。不带 `-data` 启动会读取该目录。验证、演示和代理操作使用临时目录，或调用方明确给出的隔离目录，并且不把真实聊天、密钥或脚本正文写入日志、文档和提交。
 
-### Windows · Scoop
+隔离目录沿用 TT 的用户数据布局，例如 `chats/`、`group chats/`、`worlds/`、`OpenAI Settings/`、`characters/`、`extensions/` 和 `settings.json`。空目录可以启动，列表为空。
 
-在 PowerShell 中运行：
+## 构建与验证
 
-```powershell
-scoop bucket add Darkatse https://github.com/Darkatse/Scoop-Darkatse.git
-scoop install Darkatse/TauriTavern
-```
-
-### macOS · Homebrew
-
-在终端中运行：
-
-```sh
-brew install --cask tauritavern
-```
-
-### Linux
-
-**Arch Linux · AUR**
-
-使用你喜欢的 AUR 助手安装 [`tauritavern-bin`](https://aur.archlinux.org/packages/tauritavern-bin)：
-
-```sh
-yay -S tauritavern-bin
-```
-
-该软件包由 [@LX2000WASD](https://github.com/LX2000WASD) 维护，感谢他在 [TauriTavern-aur](https://github.com/LX2000WASD/TauriTavern-aur) 中的持续维护贡献！
-
-**Debian · Ubuntu · Fedora · openSUSE · NixOS**
-
-脚本会自动识别系统并选择合适的安装方式，也支持其他已经安装 Nix 的 Linux。
-
-**稳定版**
-
-```sh
-curl -fsSL https://get.tauritavern.com/linux.sh | sh
-```
-
-**Nix / NixOS**
-
-已经安装 Nix 的用户可以直接加入当前用户 profile：
-
-```sh
-nix profile add github:Darkatse/TauriTavern#tauritavern
-```
-
-**Flatpak**
-
-```sh
-flatpak remote-add --user --if-not-exists \
-  tauritavern \
-  https://flatpak.tauritavern.com/tauritavern.flatpakrepo
-flatpak install --user tauritavern com.tauritavern.client
-```
-
-</details>
-
-### Canary
-
-Canary 版本每天更新，包含最新功能和修复，但稳定性可能不如稳定版。如果你希望体验最新版本，或在稳定版中遇到问题，可以先尝试 Canary，确认问题是否已经修复。
-
-Windows、macOS 和移动平台可从 [Canary Release](https://github.com/Darkatse/TauriTavern/releases/tag/Canary) 下载。
-
-<details>
-<summary><b>Linux Canary 安装</b></summary>
-
-**Linux**
-
-```sh
-curl -fsSL https://get.tauritavern.com/linux.sh \
-  | sh -s -- --channel canary
-```
-
-**Nix / NixOS**
-
-```sh
-nix profile add github:Darkatse/TauriTavern/Canary#canary
-```
-
-</details>
-
-> [!TIP]
-> **iOS 用户**：通过 [TestFlight 公开外测](https://testflight.apple.com/join/gpqAdeTm) 安装，需要 iOS 15.0 或更高版本。iOS 15.0–16.3 仅提供有限支持，完整支持从 iOS 16.4 开始。请注意 TestFlight 版本需要遵守苹果的 TestFlight 规则，存在使用限制。
->
-> **Windows 便携版**（Portable）：需系统已安装 WebView2 运行时。
->
-> **鸿蒙用户（Beta）**：Release 里的 HAP 适用于 HarmonyOS NEXT。请使用自己的证书签名安装，推荐使用 [Auto-Installer（小白调试助手）](https://github.com/likuai2010/auto-installer/)。当前仅在模拟器上进行过测试。
->
-> **应用无法打开时**：在 3 分钟内连续退出并重新打开 TauriTavern 5 次，会询问是否进入安全模式。
-
-## 这是什么
-
-TauriTavern 把 [SillyTavern](https://github.com/SillyTavern/SillyTavern) 移植为真正的原生应用：前端完整保留上游体验（已同步 1.19.1），后端从 Node.js 重构为 Rust（Tauri v2）。
-
-不需要安装 Node.js，不需要命令行，安装即用。你的角色卡、聊天记录、预设、世界书与前端扩展，全部兼容。
-
-> 注：TauriTavern 是独立维护的开源项目，并非 SillyTavern 官方客户端。TauriTavern 完全免费且开源，遵循 AGPL-3.0 许可协议。请在使用前仔细阅读许可条款。
-
-## 特性亮点
-
-- 🖥️ **全平台原生**：Windows、macOS、Linux、Android、iOS，桌面与移动同一份体验；原生鸿蒙版当前处于 Beta 支持。
-- 🎭 **完整 SillyTavern 体验**：前端同步上游 1.19.1，数据格式与目录布局完全兼容
-- 🧩 **前端扩展生态**：内置原生 Git，安装、更新、切换分支都在界面内完成（不支持上游 Node-only 后端插件）
-- 🔄 **内置多设备同步**：局域网加密配对同步，或经远端 TT-Sync v2 自动上传
-- 🤖 **Agent 框架**：工具调用、Skills、子代理与运行时间线，持续演进中
-- 📦 **一键迁移**：SillyTavern 数据导出脚本 + 应用内导入，平滑搬家
-- ⚡ **性能工程**：分阶段启动、聊天虚拟DOM加载，超长聊天记录依然流畅
-- 🔒 **数据自主**：数据完全保存在本地，支持便携模式
-
-## 截图
-
-<div align="center">
-<img src="docs/images/tauritavern-multidevice-cutout.webp" alt="TauriTavern 桌面与移动端界面" width="760">
-</div>
-
-## 架构速览
-
-本项目 Rust 后端是遵循 Clean Architecture 的 Cargo workspace（`src-tauri/crates/`）：
-
-- `tauritavern`：Tauri host、命令层与组合根
-- `tt-application` · `tt-ports` · `tt-domain` · `tt-contracts`：用例、端口、领域模型与跨 crate 契约
-- `tt-adapter-*`：存储、HTTP、媒体、同步、扩展、分词等具体实现
-
-前端为上游 SillyTavern + 模块化 Tauri 注入层（`src/tauri/main/`），经 `window.__TAURITAVERN__` 平台 ABI 与 Rust 后端通信。详情请见 [docs/BackendStructure.md](docs/BackendStructure.md) 与 [docs/FrontendGuide.md](docs/FrontendGuide.md)。
-
-<details>
-<summary><b>🛠 开发与构建</b>（前置要求 · 常用命令 · Tauri Pilot · 便携构建 · FasTools）</summary>
-
-**前置要求**：Rust stable（支持 edition 2024）· Node.js 22.13+ · pnpm 11 · Tauri CLI
+原生界面在 `native/`。Go 模块声明为 `go 1.27.3`。直接执行 Go 命令时设置 `GOSUMDB=sum.golang.org`；`native/Makefile` 已导出该默认值。
 
 ```bash
-git clone https://github.com/Darkatse/TauriTavern.git
-cd TauriTavern
+cd native && GOSUMDB=sum.golang.org go test -count=1 ./...
+make -C native check
+make -C native app
+```
+
+`check` 会先以 `--locked --release` 编译 `yy-history`，再执行 `go vet ./...` 与 `go test -count=1 ./...`。`app` 把助手和 `yyTavern` 放进 `native/dist/yyTavern.app/Contents/MacOS/`，并用 `codesign --sign -` 做 ad-hoc 签名和 `--verify --deep --strict`。单独 `go build` 出的二进制若旁边没有 `yy-history`，打开会话时会失败。
+
+workspace 的 `rust-version` 为 1.95，`yy-history` 使用 edition 2024。迁移记录中，默认工具链无法编译时使用 `RUSTUP_TOOLCHAIN=nightly-2026-11-08`。
+
+用隔离目录启动已打包的二进制：
+
+```bash
+native/dist/yyTavern.app/Contents/MacOS/yyTavern -data "$TMPDIR/yytavern-demo"
+```
+
+TT 宿主仍用本仓库的前端与 Rust workspace 构建。Node.js 要求 `>=22.13.0`，包管理器为 `pnpm@11.22.0`。下面的命令构建 TT 的 WebView 宿主。MyGo 应用使用上一节的 `make -C native app`。
+
+```bash
 pnpm install
+pnpm run check
+pnpm run tauri:dev
+pnpm run tauri:build
 ```
 
-**常用命令**：
+上游构建说明仍有效，适用范围是 TT 宿主：
 
-```bash
-pnpm run check         # 前端 guardrails/类型/契约 + Rust dev check
-pnpm run web:build     # 构建前端资源包（Rspack）
-pnpm run tauri:dev     # 桌面开发模式
-pnpm run tauri:build   # 构建桌面发行包
-pnpm run android:dev   # Android 开发模式
-pnpm run ios:dev       # iOS 开发模式
-```
+- [docs/TechStack.md](docs/TechStack.md)
+- [docs/BackendStructure.md](docs/BackendStructure.md)
+- [docs/FrontendGuide.md](docs/FrontendGuide.md)
+- [docs/FrontendHostContract.md](docs/FrontendHostContract.md)
+- [docs/AndroidDevelopment.md](docs/AndroidDevelopment.md)
+- [docs/iOSDevelopment.md](docs/iOSDevelopment.md)
+- [docs/OpenHarmonyDevelopment.md](docs/OpenHarmonyDevelopment.md)
 
-**Tauri Pilot（AI Agent 界面调试）**
+文档索引见 [docs/README.md](docs/README.md)。
 
-项目已接入 [Tauri Pilot](https://github.com/mpiton/tauri-pilot) 的开发专用插件与权限。它让 AI Agent 通过可访问性快照检查和操作桌面端、Android 与 iOS 模拟器中的 WebView；普通开发与发行命令不会启用这项能力。
+## 进程协议
 
-```bash
-cargo install tauri-pilot-cli  # 仅首次需要
-pnpm run tauri:dev:pilot       # 桌面
-pnpm run android:dev:pilot     # Android，连接前转发 socket，见 docs/AndroidDevelopment.md
-pnpm run ios:dev:pilot         # iOS 模拟器
-```
+已决定的通信方式：TT 的 Rust 进程在启动参数带有 `--yy-native-reader` 时，创建同目录子进程 `yyTavern --tt-stdio`。帧走子进程继承的 stdin/stdout，编码为 UTF-8 NDJSON。不监听端口。协议不进入 `window.__TAURITAVERN__.api`。
 
-应用启动后，在另一终端按以下顺序操作：
+v1 是当前唯一约定，见 [docs/yyTavern/protocol.md](docs/yyTavern/protocol.md)。传输取舍见 [docs/yyTavern/transport.md](docs/yyTavern/transport.md)。[docs/yyTavern/protocol-v2.md](docs/yyTavern/protocol-v2.md) 是评审稿，未改代码。静态 JSONL 解析仍由每次启动的 `yy-history` 完成，不把该助手扩展成通用命令通道。
 
-```bash
-tauri-pilot ping
-tauri-pilot snapshot -i
-tauri-pilot click @e3          # 使用当前 snapshot 返回的 ref
-tauri-pilot diff -i
-tauri-pilot logs --level error
-```
+## 来源与许可
 
-交互前先取得 snapshot，每次只执行一个操作；异步更新后使用 `wait`，并优先用 `assert` 验证结果。支持 MCP 的 Agent 可将 `tauri-pilot mcp` 注册为 stdio server。
+本仓库的 TT 代码来自 [TauriTavern v2.5.0](https://github.com/Darkatse/TauriTavern/releases/tag/v2.5.0)。前端体验来自 [SillyTavern](https://github.com/SillyTavern/SillyTavern)。两者与本仓库的适用文本均为 [AGPL-3.0](LICENSE)。
 
-**便携版构建**：`pnpm run tauri:build:portable`（默认输出至 `release/`）；运行时可通过 `TAURITAVERN_RUNTIME_MODE=portable` 或 `portable.flag` 强制启用便携策略。
-
-**FasTools**：超级好用的开发与部署调试工具箱，强烈推荐。`pnpm run fastools:build` 进行构建，`pnpm run fastools:run` 运行。
-
-平台细节见 [docs/AndroidDevelopment.md](docs/AndroidDevelopment.md) 与 [docs/iOSDevelopment.md](docs/iOSDevelopment.md)。
-
-
-</details>
-
-## 文档
-
-- 📖 [在线文档站](https://tauritavern.github.io/)：中英双语，含指南、Agent、架构、API 与下载
-- [docs/FrontendGuide.md](docs/FrontendGuide.md)：前端架构与扩展指南
-- [docs/FrontendHostContract.md](docs/FrontendHostContract.md)：宿主层对外契约
-- [docs/BackendStructure.md](docs/BackendStructure.md)：后端 Clean Architecture 与 crate 边界
-- [docs/CurrentState/](docs/CurrentState/README.md)：已落地模块的实现状态
-
-## 贡献
-
-欢迎 Issue 与 PR。提交前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。除紧急修复外，PR 请以 `dev` 为目标分支。
-
-## 致谢与许可
-
-基于 [SillyTavern](https://github.com/SillyTavern/SillyTavern) 与 [Tauri](https://tauri.app/) 构建，并感谢 [Cocktail](https://github.com/Lianues/cocktail)、[Tavern-Helper](https://github.com/N0VI028/JS-Slash-Runner)、[LittleWhiteBox](https://github.com/RT15548/LittleWhiteBox)、[MikTik](https://github.com/Darkatse/MikTik)，以及维护 [TauriTavern AUR 软件包](https://github.com/LX2000WASD/TauriTavern-aur) 的 [@LX2000WASD](https://github.com/LX2000WASD) 和完成鸿蒙移植的 [@LeenHawk](https://github.com/LeenHawk)。
-
-以 [AGPL-3.0](LICENSE) 许可发布（与 SillyTavern 同系列许可协议）。
-
-[![Contributors](https://contrib.rocks/image?repo=Darkatse/TauriTavern)](https://github.com/Darkatse/TauriTavern/graphs/contributors)
-
-<p align="center"><sub><em>我们尽力用爱打造 ❤️ —— TauriTavern 团队</em></sub></p>
+贡献约定里的项目哲学和测试准入见 [CONTRIBUTING.md](CONTRIBUTING.md#项目哲学)。其中的目标分支 `dev` 属于上游 TauriTavern 的流程。本仓库当前的主树是 `yy/macos`，没有面向本入口的安装包发布通道。
