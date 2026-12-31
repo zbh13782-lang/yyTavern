@@ -65,6 +65,7 @@ TT 沿袭 SillyTavern 生态，第三方扩展高度依赖全局上下文与事�
 - **页面投影**（`967526f`）：页面按只读协议上报静态文本窗口。文档见 [live.md](./live.md)。与 TT 的联调未验。
 - **扩展抽屉**（`8eb63f6f`，来源 `d1d4a2b`）：按当前会话点击已有扩展抽屉开关。真实行为未验。
 - **普通输入**（`8d67147`）：已捕获发送跳过网页待发附件，并在进入生成前拒绝斜杠命令。未接入 `native/`。写回未验。
+- **E2E**（`1324df3a`，来源 `c96e937`）：隔离标识下主窗口与弹窗使用非持久 WebView。记录见 [e2e.md](./e2e.md)（`acddead3`、`c6c4bdb4`）。待复核。该记录不代替插件执行、写回或 TT 联调。
 - **macOS 最小应用包构建**（`native/Makefile` + `native/Info.plist`）：支持打包 `dist/yyTavern.app` 并执行 ad-hoc 签名校验。重新打包与签名校验尚未作为阶段 1 验收记录。
 - **基线验证**：[verification.md](./verification.md) 记录实机 3 秒启动与 1245 条合成会话无窗基准。该次启动 stderr 含修复前的 `reader.go` Effect 写入。`62bdd55` 已把查询清除移出 Effect。审查 #13 记录目录重试已在主树。修复后的实机 stderr 尚未复测。实际 Metal 帧率尚未测量。
 
@@ -72,7 +73,6 @@ TT 沿袭 SillyTavern 生态，第三方扩展高度依赖全局上下文与事�
 
 - `yy/host` `0b1b095`：补上 `changed` 收尾与 `ack` 超时。未进入主树。当前还在修进程回收与非 macOS 编译，该修正无新哈希。
 - `yy/client` `80c396b`：取消点击绑定当时显示的会话。待复核，未进入主树。
-- `yy/e2e` `c96e937`：隔离标识下主窗口与弹窗使用非持久 WebView。待复核，未进入主树。该提交不代替 TT 联调。
 - #17 正在查首帧回退。`yy/surface` `90f8fc66` 的消息行已经进入主树。首帧回退无新哈希。
 
 分支、接口归属与移交条件见 [handoff.md](./handoff.md)。阶段依赖与验收见 [roadmap.md](./roadmap.md)。行为条目见 [parity.md](./parity.md)。
