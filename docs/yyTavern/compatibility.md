@@ -70,7 +70,7 @@ extension_settings.tavern_helper
 
 `disabledExtensions` 长度为 4，全部是字符串，且都带 `third-party/` 前缀。其中 3 条是下文禁用扩展，另 1 条不在点名范围。系统扩展名不在该列表中。
 
-存储目录不等于插件安装。目录里没有 `manifest.json` 时，发现逻辑会跳过该目录，不会把它当成扩展。
+存储目录不等于插件安装。目录里没有 `manifest.json` 时，发现逻辑会跳过该目录，不会把它当成扩展。`data/_tauritavern` 与 `default-user` 同级。其下 `extension-store` 的第一层目录是存储命名空间，发现逻辑不扫描它。边界见第 4 节。
 
 ## 2. 加载顺序
 
@@ -157,7 +157,23 @@ claude-web 的 `js` 入口是 `loader-2.0.164.js`。该目录里还有其他 `lo
 
 ### 龙血玄黄数据库
 
-扩展目录无此名。`tavern_helper.script` 无此名称命中。`default-user` 下深度 4 以内没有名为 `acu-shujuku` 或 `acu_shujuku` 的目录。因此：清单未命中，启用待核实，实际验证未做。即使将来发现同名存储目录，也要先确认其中有 `manifest.json` 或它落在上一节的脚本结构里，才能记为插件或脚本。
+清单与脚本名都未命中。扩展目录无此名。`tavern_helper.script` 的短字符串和键名没有「龙血玄黄」。这两项都不是已安装。
+
+存储目录在另一棵树上。`default-user` 深度 4 以内没有名为 `acu-shujuku` 或 `acu_shujuku` 的目录，该范围不覆盖 `data/_tauritavern`。`_tauritavern` 与 `default-user` 同级，父目录都是数据根。本次只对已知路径执行 `test -d`，没有打开目录，也没有列出其他条目。
+
+| 相对数据根的路径 | `test -d` |
+| --- | --- |
+| `_tauritavern/extension-store/acu-shujuku` | 是目录 |
+| `_tauritavern/extension-store/agent-system` | 是目录 |
+| `_tauritavern/extension-store/tauritavern.mcp-manager` | 是目录 |
+
+仓库能支持的结论：
+
+- `FileExtensionStoreRepository` 的根是 `data_root/_tauritavern/extension-store`（`src-tauri/crates/tauritavern/src/app/composition/repositories.rs`）。`namespace_root` 把第一层目录当作 namespace。其下是 `kv/<table>/` 与 `blobs/<table>/`（`file_extension_store_repository.rs`）。namespace 只允许 `[A-Za-z0-9_.-]`，且不能以 `.` 开头。`acu-shujuku` 符合该规则，所以它可以作为存储命名空间存在。
+- 扩展发现（`discovery.rs`）只扫 `SYSTEM_EXTENSIONS`、`default-user/extensions`、`data/extensions/third-party`。不扫 `extension-store`。没有 `manifest.json` 的目录不会进入发现结果。
+- `native/plugins.go` 的 `listStorePackages` 只读该目录第一层目录名。`docs/yyTavern/plugins.md` 写明这些名字是存储命名空间，不并入已安装列表。`agent-system` 与内置扩展同名，这里只表示存储包名存在，不表示用户目录里安装了该扩展。
+
+因此：龙血玄黄没有在清单或酒馆助手脚本名中命中。`acu-shujuku` 只说明 extension-store 里有同名命名空间目录。包内键、表和文件未打开，不能把该目录写成已安装扩展或已启用脚本。启用待确认，实际验证未做。
 
 请 Codex 决策：`卢克之光`（名称长度 16）和 `双马尾`（名称长度 13、按钮名长度 7）是子串命中。本文把它们记为清单子串命中。若必须改成完全相等才算命中，需要另一次只比较后缀长度或哈希的读取，仍然不能把完整名称写入文档。
 
@@ -193,7 +209,7 @@ TT 侧证据：`CHAT_SURFACE_RENDERER_CAPABILITIES` 把 `JS-Slash-Runner` 标为
 
 ### 龙血玄黄数据库
 
-无安装证据，无脚本命中，无 `acu-shujuku` 目录。事件、DOM、宏、存储依赖全部待核实。
+清单与脚本名未命中。`extension-store` 下存在命名空间目录 `acu-shujuku`，来源和边界见第 4 节。目录内容未读。事件、DOM、宏以及具体存储键全部待确认。该目录不在扩展发现路径上。
 
 ### 系统扩展
 
@@ -209,7 +225,7 @@ TT 侧证据：`CHAT_SURFACE_RENDERER_CAPABILITIES` 把 `JS-Slash-Runner` 标为
 4. 酒馆助手：虚拟化开与关各一次。开时确认 `js-slash-runner/message-runtime` 是否注册；`allow_streaming` 保持 false。用空 `content` 的脚本条目确认面板挂载，不执行现有长脚本。
 5. Claude Web：只加载 `loader-2.0.164.js` 入口，确认它导入的是 `2.0.164` 查询串；检查 `#chat` 与 `#send_textarea` 仍在。不读取 `localStorage` 现值。
 6. 卢克之光、双马尾：在临时设置中只放名称、`enabled`、`type`，`content` 置空。确认启用字段被酒馆助手识别。原始正文的行为不在本次验收范围。
-7. 龙血玄黄：先补清单。没有 manifest 或脚本元数据时，验收结论保持未安装。
+7. 龙血玄黄：清单与脚本名保持未命中。`extension-store/acu-shujuku` 只作为存储命名空间存在。验收不打开该目录。没有 manifest 或脚本元数据时，结论保持未安装。
 8. 系统扩展：对 `loading_order` 1 与 100 各选一个内置扩展，确认分组顺序和禁用名不带 `third-party/`。不连接 Extras，不发模型请求。
 9. MyGo：原生阅读器不加载上述扩展。在桥接完成前，原生界面上的兼容结论保持未验收。
 
@@ -220,7 +236,7 @@ TT 侧证据：`CHAT_SURFACE_RENDERER_CAPABILITIES` 把 `JS-Slash-Runner` 标为
 - 提示词模板里参数为变量的 4 处事件订阅，以及 `js_generation_before_end` 的发出方。
 - Claude Web 是否订阅 TT 事件。
 - 卢克之光、双马尾脚本正文内的事件、DOM、宏、存储。
-- 龙血玄黄数据库的安装位置。深度 4 以外的用户目录本次没有继续找。
+- 龙血玄黄：清单与脚本名未命中。存储命名空间 `data/_tauritavern/extension-store/acu-shujuku` 经 `test -d` 确认为目录，内容未打开，不能记为已安装。
 - `tavern_helper` 那个长度 5 的非标识符键。
 - `audio.bgm` 与 `audio.ambient` 的内部字段。
 - 禁用列表中多出来的 1 个 `third-party/` 条目的名称。本文故意不记录。
