@@ -30,6 +30,9 @@ func TestNavigationKeepsPages(t *testing.T) {
 	if err := os.Chtimes(longPath, newer, newer); err != nil {
 		t.Fatal(err)
 	}
+	writePluginFile(t, root, "extensions/Keep/manifest.json", `{"display_name":"导航扩展","version":"3.1.0","description":"导航页说明","js":"index.js"}`)
+	writePluginFile(t, root, "extensions/Keep/index.js", "SECRET_NAV_SCRIPT")
+	writePluginFile(t, root, "settings.json", `{"apiKey":"SECRET_NAV_SETTINGS","extension_settings":{"disabledExtensions":[]}}`)
 	writeTempFile(t, root, "worlds/甲书.json", []byte(`{"name":"甲书详情","entries":{"0":{"comment":"甲条","key":["甲"],"content":"甲正文"}}}`))
 	olderBook := writeTempFile(t, root, "worlds/乙书.json", []byte(`{"name":"乙书详情","entries":{"0":{"comment":"乙条","key":["乙"],"content":"乙正文"}}}`))
 	past := time.Now().Add(-time.Hour)
@@ -46,8 +49,8 @@ func TestNavigationKeepsPages(t *testing.T) {
 		}
 	}
 	waitFor(t, w, "40 条消息")
-	if w.HasExactText("资源库") || w.HasExactText("甲书") || w.HasExactText("甲书详情") {
-		t.Fatal("资源页在首次进入前已经读取")
+	if w.HasExactText("资源库") || w.HasExactText("甲书") || w.HasExactText("甲书详情") || w.HasExactText("导航扩展") || w.HasExactText("扩展") {
+		t.Fatal("资源页或插件页在首次进入前已经读取")
 	}
 	if !w.HasExactText("末段标记") || w.HasExactText("首段标记") {
 		t.Fatal("会话未停在列表末尾")
@@ -70,6 +73,9 @@ func TestNavigationKeepsPages(t *testing.T) {
 	if w.HasExactText("首段标记") || w.HasExactText("跨页草稿") || w.HasExactText("沿河漫步") {
 		t.Fatal("切到资源页后会话内容仍可见")
 	}
+	if w.HasExactText("导航扩展") || w.HasExactText("已安装 1") {
+		t.Fatal("进入资源页后插件页已被读取")
+	}
 	click("乙书")
 	waitFor(t, w, "乙书详情")
 	click("会话")
@@ -89,6 +95,37 @@ func TestNavigationKeepsPages(t *testing.T) {
 	waitFor(t, w, "乙书详情")
 	if w.HasExactText("甲书详情") {
 		t.Fatal("返回资源页后选中项未保留")
+	}
+	click("插件")
+	waitFor(t, w, "导航扩展")
+	waitFor(t, w, "3.1.0")
+	if !w.HasExactText("已安装 1") || !w.HasExactText("已启用 1") || !w.HasExactText("已验证 0") {
+		t.Fatalf("插件页计数不正确：%v", w.Texts())
+	}
+	if w.HasExactText("首段标记") || w.HasExactText("跨页草稿") || w.HasExactText("乙书详情") {
+		t.Fatal("切到插件页后其他页内容仍可见")
+	}
+	for _, marker := range []string{"SECRET_NAV_SCRIPT", "SECRET_NAV_SETTINGS", "已请求打开 com.tauritavern.client"} {
+		if w.HasText(marker) {
+			t.Fatalf("插件页出现 %s", marker)
+		}
+	}
+	click("打开原版扩展环境")
+	waitFor(t, w, "当前数据目录不是已安装 TauriTavern 的 default-user，未打开正式库")
+	click("会话")
+	waitFor(t, w, "40 条消息")
+	if !w.HasExactText("首段标记") || w.HasExactText("导航扩展") {
+		t.Fatal("从插件页返回会话后状态未保留")
+	}
+	click("插件")
+	waitFor(t, w, "当前数据目录不是已安装 TauriTavern 的 default-user，未打开正式库")
+	if !w.HasExactText("导航扩展") || !w.HasExactText("3.1.0") {
+		t.Fatal("返回插件页后清单未保留")
+	}
+	click("资源")
+	waitFor(t, w, "乙书详情")
+	if w.HasExactText("甲书详情") || w.HasExactText("导航扩展") {
+		t.Fatal("从插件页返回资源页后选中项未保留")
 	}
 	w.Resize(860, 560)
 	if _, ok := w.Find("主导航"); !ok {
