@@ -1,5 +1,7 @@
 # 更新渠道当前契约
 
+本文记录 TauriTavern 宿主的应用内更新契约。`GET /repos/Darkatse/TauriTavern/releases/latest`、`releases/tags/Canary` 与 `commits/Canary` 属于上游宿主。yyTavern 不沿用上游的应用更新承诺。原生界面的构建记录在 [yyTavern 文档](../yyTavern/README.md)。
+
 TauriTavern 只维护 `stable` 与 `canary` 两个更新渠道。更新功能只负责检测和引导下载，不在应用内安装更新。
 
 Linux 系统软件源默认使用 `stable`，并提供独立的 `canary` 套件。APT/DNF/Zypper 根据系统的软件包数据库安装更新，与应用内 Stable/Canary 偏好相互独立；软件源地址、签名身份和安装方式见 `docs/CurrentState/LinuxRepository.md`。
