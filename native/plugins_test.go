@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -87,14 +88,6 @@ func TestLoadPlugins(t *testing.T) {
 	if ok || argv != nil {
 		t.Fatalf("临时目录允许打开正式库 %v", argv)
 	}
-	official, have := officialDefaultUser()
-	if !have {
-		t.Fatal("没有正式目录")
-	}
-	argv, ok = officialLaunchArgs(official + string(filepath.Separator) + ".")
-	if !ok || len(argv) != 3 || argv[0] != "/usr/bin/open" || argv[1] != "-b" || argv[2] != "com.tauritavern.client" {
-		t.Fatalf("%v %v", ok, argv)
-	}
 
 	writePluginFile(t, root, "settings.json", `{"extension_settings":`)
 	broken, err := loadPluginPage(t.Context(), root)
@@ -121,7 +114,7 @@ func TestPluginsPage(t *testing.T) {
 	w := ui.NewTester(func() { pluginsPage(root) }, 1160, 820)
 	defer w.Close()
 	waitFor(t, w, "示例扩展")
-	for _, text := range []string{"1.2.3", "9.9.9", "已安装", "已禁用", "已启用", "未验证", "已验证 0", "已安装 2", "已启用 1", "清单未声明用途", "pkg-store", "当前不是正式数据目录，不会打开正式库。", "yyTavern 不运行这些扩展，也不改写清单、设置或脚本。"} {
+	for _, text := range []string{"1.2.3", "9.9.9", "已安装", "已禁用", "已启用", "未验证", "已验证 0", "已安装 2", "已启用 1", "清单未声明用途", "pkg-store", launchUnconfirmed, "yyTavern 不运行这些扩展，也不改写清单、设置或脚本。"} {
 		if !w.HasExactText(text) {
 			t.Fatalf("未显示 %q，当前 %v", text, w.Texts())
 		}
@@ -131,10 +124,14 @@ func TestPluginsPage(t *testing.T) {
 			t.Fatalf("界面出现 %s", marker)
 		}
 	}
+	beforeClick := exactCount(w, launchUnconfirmed)
 	if err := w.Click("打开原版扩展环境"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, w, "当前数据目录不是已安装 TauriTavern 的 default-user，未打开正式库")
+	waitFor(t, w, launchUnconfirmed)
+	if exactCount(w, launchUnconfirmed) != beforeClick+1 {
+		t.Fatalf("点击后拒绝文案数量 %d", exactCount(w, launchUnconfirmed))
+	}
 	if w.HasText("已请求打开 com.tauritavern.client") {
 		t.Fatal("临时目录触发了打开正式应用")
 	}
@@ -250,10 +247,14 @@ func TestHelperScripts(t *testing.T) {
 			t.Fatalf("界面出现 %s", marker)
 		}
 	}
+	beforeClick := exactCount(w, launchUnconfirmed)
 	if err := w.Click("打开原版扩展环境"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, w, "当前数据目录不是已安装 TauriTavern 的 default-user，未打开正式库")
+	waitFor(t, w, launchUnconfirmed)
+	if exactCount(w, launchUnconfirmed) != beforeClick+1 {
+		t.Fatalf("点击后拒绝文案数量 %d", exactCount(w, launchUnconfirmed))
+	}
 	for path, wantBytes := range before {
 		if !bytes.Equal(wantBytes, fileBytes(t, path)) {
 			t.Fatalf("文件被改写 %s", path)
@@ -544,4 +545,183 @@ func TestManifestHooks(t *testing.T) {
 	if len(page.Installed) != 4 || strings.Join(page.Rejected, "|") != "Bad：manifest.json 不是 JSON 对象" {
 		t.Fatalf("%+v", page)
 	}
+}
+
+func exactCount(w *ui.Tester, text string) int {
+	n := 0
+	for _, item := range w.Texts() {
+		if item == text {
+			n++
+		}
+	}
+	return n
+}
+
+func assertLaunchOK(t *testing.T, argv []string, err error) {
+	t.Helper()
+	if err != nil || len(argv) != 3 || argv[0] != "/usr/bin/open" || argv[1] != "-b" || argv[2] != officialBundleID {
+		t.Fatalf("%v %v", err, argv)
+	}
+}
+
+func assertLaunchError(t *testing.T, err error, want string, hidden ...string) {
+	t.Helper()
+	if err == nil || err.Error() != want {
+		t.Fatalf("got %v want %s", err, want)
+	}
+	for _, item := range hidden {
+		if item != "" && strings.Contains(err.Error(), item) {
+			t.Fatalf("错误含 %s", item)
+		}
+	}
+}
+
+func TestOfficialLaunch(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		app := t.TempDir()
+		user := filepath.Join(app, "data", "default-user")
+		if err := os.MkdirAll(user, 0700); err != nil {
+			t.Fatal(err)
+		}
+		argv, err := launchArgsFor(user, app)
+		if argv != nil || err == nil || err.Error() != launchUnsupported {
+			t.Fatalf("%v %v", argv, err)
+		}
+		return
+	}
+	t.Setenv("TAURITAVERN_RUNTIME_MODE", "portable")
+
+	app := t.TempDir()
+	user := filepath.Join(app, "data", "default-user")
+	if err := os.MkdirAll(user, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writePluginFile(t, app, "portable.flag", "SECRET_PORTABLE_FLAG")
+	argv, err := launchArgsFor(user, app)
+	assertLaunchOK(t, argv, err)
+	for _, part := range argv {
+		if strings.Contains(part, "SECRET_PORTABLE_FLAG") || strings.Contains(part, app) {
+			t.Fatalf("%v", argv)
+		}
+	}
+	argv, err = launchArgsFor(user+string(filepath.Separator)+".", app)
+	assertLaunchOK(t, argv, err)
+
+	other := t.TempDir()
+	_, err = launchArgsFor(other, app)
+	assertLaunchError(t, err, launchWrongRoot, app, other, user)
+
+	missingRoot := filepath.Join(t.TempDir(), "missing-root")
+	_, err = launchArgsFor(missingRoot, app)
+	assertLaunchError(t, err, launchRootMissing, app, missingRoot)
+
+	link := filepath.Join(t.TempDir(), "linked-user")
+	if err := os.Symlink(user, link); err != nil {
+		t.Fatal(err)
+	}
+	_, err = launchArgsFor(link, app)
+	assertLaunchError(t, err, launchWrongRoot, app, link, user)
+
+	_, err = launchArgsFor(user, "")
+	assertLaunchError(t, err, launchUnconfirmed, app, user)
+	_, err = launchArgsFor(user, "   ")
+	assertLaunchError(t, err, launchUnconfirmed, app, user)
+	_, err = launchArgsFor(user, filepath.Join(t.TempDir(), "no-app"))
+	assertLaunchError(t, err, launchUnconfirmed, app, user)
+	argv, ok := officialLaunchArgs(user)
+	if ok || argv != nil {
+		t.Fatalf("未传入安装根仍允许打开 %v", argv)
+	}
+
+	writePluginFile(t, app, runtimeConfigName, `{"data_root":"data"}`)
+	_, err = launchArgsFor(user, app)
+	assertLaunchError(t, err, launchDataUnknown, app, user)
+
+	moved := t.TempDir()
+	movedUser := filepath.Join(moved, "default-user")
+	if err := os.MkdirAll(movedUser, 0700); err != nil {
+		t.Fatal(err)
+	}
+	configured := filepath.Dir(moved) + "/extra/../" + filepath.Base(moved)
+	writePluginFile(t, app, runtimeConfigName, fmt.Sprintf(`{"data_root":%q}`, configured))
+	argv, err = launchArgsFor(movedUser, app)
+	assertLaunchOK(t, argv, err)
+	_, err = launchArgsFor(user, app)
+	assertLaunchError(t, err, launchWrongRoot, app, user, moved)
+
+	writePluginFile(t, app, runtimeConfigName, fmt.Sprintf(`{"version":2,"data_root":%q}`, moved))
+	_, err = launchArgsFor(movedUser, app)
+	assertLaunchError(t, err, launchDataUnknown, app, moved)
+
+	writePluginFile(t, app, runtimeConfigName, fmt.Sprintf(`{"data_root":%q}`, moved))
+	argv, err = launchArgsFor(movedUser, app)
+	assertLaunchOK(t, argv, err)
+
+	writePluginFile(t, app, runtimeConfigName, `{"data_root":`)
+	_, err = launchArgsFor(movedUser, app)
+	assertLaunchError(t, err, launchDataUnknown, app, moved)
+
+	secret := "SECRET_RUNTIME_PATH"
+	writePluginFile(t, app, runtimeConfigName, fmt.Sprintf(`{"data_root":%q,"migration_error":%q}`, moved, secret))
+	argv, err = launchArgsFor(movedUser, app)
+	assertLaunchOK(t, argv, err)
+	for _, part := range argv {
+		if strings.Contains(part, secret) {
+			t.Fatal(part)
+		}
+	}
+
+	from := filepath.Join(t.TempDir(), "migration-source")
+	configPath := filepath.Join(app, runtimeConfigName)
+	writePluginFile(t, app, runtimeConfigName, fmt.Sprintf(`{"version":1,"data_root":%q,"migration":{"from":%q},"migration_error":%q}`, moved, from, secret))
+	before := fileBytes(t, configPath)
+	argv, err = launchArgsFor(movedUser, app)
+	assertLaunchOK(t, argv, err)
+	if !bytes.Equal(before, fileBytes(t, configPath)) {
+		t.Fatal("迁移标记被改写")
+	}
+
+	if err := os.MkdirAll(from, 0700); err != nil {
+		t.Fatal(err)
+	}
+	_, err = launchArgsFor(movedUser, app)
+	assertLaunchError(t, err, launchPending, app, moved, from, secret)
+	if !bytes.Equal(before, fileBytes(t, configPath)) {
+		t.Fatal("迁移标记被改写")
+	}
+
+	emptyData := t.TempDir()
+	writePluginFile(t, app, runtimeConfigName, fmt.Sprintf(`{"data_root":%q,"migration":{"from":%q}}`, emptyData, filepath.Join(t.TempDir(), "absent-from")))
+	_, err = launchArgsFor(filepath.Join(emptyData, "default-user"), app)
+	assertLaunchError(t, err, launchPending, app, emptyData)
+
+	fileUserRoot := t.TempDir()
+	writePluginFile(t, fileUserRoot, "default-user", "not-a-directory")
+	writePluginFile(t, app, runtimeConfigName, fmt.Sprintf(`{"data_root":%q}`, fileUserRoot))
+	_, err = launchArgsFor(filepath.Join(fileUserRoot, "default-user"), app)
+	assertLaunchError(t, err, launchMissingUser, app, fileUserRoot)
+
+	if err := os.Remove(configPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(configPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	_, err = launchArgsFor(user, app)
+	assertLaunchError(t, err, launchDataUnknown, app, user)
+	if err := os.RemoveAll(configPath); err != nil {
+		t.Fatal(err)
+	}
+	raw := fmt.Sprintf(`{"version":1,"data_root":%q,"migration_error":"%s"}`, moved, strings.Repeat("x", runtimeConfigMaxBytes))
+	if err := os.WriteFile(configPath, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = launchArgsFor(movedUser, app)
+	assertLaunchError(t, err, launchDataUnknown, app, moved)
+
+	err = runLaunch([]string{"/usr/bin/false"})
+	assertLaunchError(t, err, launchFailed, "exit status", "false")
+	missingBin := filepath.Join(t.TempDir(), "missing-open")
+	err = runLaunch([]string{missingBin})
+	assertLaunchError(t, err, launchFailed, missingBin, "no such file")
 }

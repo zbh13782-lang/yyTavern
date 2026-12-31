@@ -9,7 +9,7 @@
 3. 已验证：本页恒为 0，每一行显示「未验证」。清单能读只说明已安装，不能说明原生界面或原版 WebView 已经跑过这份扩展。
 4. 启用状态未知：`settings.json` 不存在、整份 JSON 语法损坏、没有 `extension_settings`、没有 `disabledExtensions`，或该字段不是字符串数组。语法损坏包括对象没有收尾，以及字符串写到一半。此时已扫到的禁用名和脚本名都不保留，启用列显示「启用未知」。整份 JSON 能解析、只是某个字段类型不符时，只把该字段标为未知。此时仍列出已安装扩展，不用默认全启用或全禁用。
 5. 扩展存储：只列 `root` 的父目录下 `_tauritavern/extension-store` 的第一层目录名。不读包内文件。这些名字是存储命名空间，不并入已安装列表。
-6. 打开原版应用：按钮「打开原版扩展环境」只在点击时生效。仅当 `runtime.GOOS == darwin` 且 `filepath.Clean(root)` 等于 `~/Library/Application Support/com.tauritavern.client/data/default-user` 时，执行 `/usr/bin/open -b com.tauritavern.client`。不解析符号链接。其他目录点击后只显示拒绝文案，不执行 `open`。
+6. 打开原版应用：按钮「打开原版扩展环境」只在点击时生效。本进程没有 TauriTavern 的 AppHandle，不把 `~/Library/Application Support/com.tauritavern.client`、yyTavern 可执行文件目录或 `TAURITAVERN_RUNTIME_MODE` 当作安装根。安装根未传入时拒绝，文案为「未能确认 TauriTavern 的安装位置，未打开正式库」，不执行 `open`。安装根传入后，按 `paths.rs` 只读该目录下的 `tauritavern-runtime.json`。文件不存在时，数据根是安装根下的 `data`。`portable.flag` 只参与安装根的选取，不改变这个数据根公式，本进程不读取该文件。配置存在时：版本缺省为 1，显式版本不是 1、`data_root` 不是绝对路径、JSON 无法解析、文件不是不超过 1 MiB 的常规文件，都拒绝，不回退到安装根下的 `data`。没有 `migration` 时，有效用户目录是 `data_root/default-user`。`migration.from` 经 `filepath.Clean` 后仍存在时拒绝，不搬迁、不改写配置。`migration.from` 不存在且目标 `default-user` 是目录时，采用 `data_root`。目标不是目录时拒绝。打开前 `root` 必须是已存在的目录，且 `filepath.Clean` 后与上述 `default-user` 相同。不解析符号链接。`exec` 失败时只显示「打开 com.tauritavern.client 失败，未进入原版扩展环境」，不附带原始错误。上述文案都不包含路径。
 7. 酒馆助手脚本：键路径以主树 `5ba783c` 的 `docs/yyTavern/compatibility.md` 为准，只认 `extension_settings.tavern_helper.script`。脚本行不进入已安装列表，已安装计数、已启用计数和已验证计数都不含脚本。存储包名不进入脚本列表。目录名或显示名的子串不作为筛选条件。存储包即使与尚未确认来源的名称相近，也只留在存储包名列表。
 8. 分层证据分三层。缺键或类型不符时写未知，不把缺省当成开或关。主开关是 `enabled.global` 的布尔值。父分组是 `enabled.presets` 与 `enabled.characters`：二者应是字符串数组，页面只保留条数，不保留数组里的字符串。单项是 `scripts[]` 元素的 `enabled` 布尔值。元素上没有父分组字段，分组条数不写进单行。
 9. 执行与清单禁用单独显示。脚本区的执行固定为「未执行」。扩展行仍按 `disabledExtensions` 显示已启用、已禁用或启用未知，已验证仍为 0。脚本单项为开时，不改扩展行，执行栏也不改成已执行。
@@ -89,6 +89,7 @@ TT 源码里的内置扩展名（`SYSTEM_EXTENSIONS`）包括 regex、code-rende
 - `hooks` 为数组、字符串或 `null` 的对象清单仍出现在已安装中，限制说明含「hooks 不是对象，未采用。」，未列入不含这行。
 - 存储目录 `_tauritavern/extension-store/acu-shujuku` 只出现在存储包名下，不生成同名脚本行。
 - `loadPluginPage` 和点击「打开原版扩展环境」之后，临时 `settings.json`、清单和存储文件的字节与读取前相同。
+- 临时安装根没有 `tauritavern-runtime.json` 时，只有安装根下 `data/default-user` 与当前目录经 `filepath.Clean` 后相同、且两边都是目录，才得到 `/usr/bin/open -b com.tauritavern.client`。配置把绝对 `data_root` 指到别处时，以该目录下的 `default-user` 为准。相对路径、版本不是 1、JSON 损坏、配置超过 1 MiB 时拒绝，且不回退。`migration.from` 仍存在时拒绝，并不改写配置。`migration.from` 不存在且目标 `default-user` 是目录时采用 `data_root`。符号链接路径不解析。安装根为空时，页面拒绝文案是「未能确认 TauriTavern 的安装位置，未打开正式库」。`exec` 失败的文案不含原始错误和路径。测试不执行 `/usr/bin/open`。
 
 ## 未承诺
 
@@ -104,8 +105,8 @@ TT 源码里的内置扩展名（`SYSTEM_EXTENSIONS`）包括 regex、code-rende
 2. `st-chatu8/manifest.json` 约 19 KB，体积主要来自 `updata`。白名单结构体反序列化会丢掉该字段，界面不会把它当成用途或兼容说明。
 3. 禁用数组里同时有内置裸名和 `third-party/<目录>`。若用裸名匹配目录，内置 `memory` 会把同名第三方目录判成已禁用。匹配键只使用 `third-party/` 加目录名。
 4. `extension-store` 包名和扩展目录不是同一套名字。把包名并进已安装列表会多出并未安装的行。
-5. 自定义 `-data` 仍对应已安装的 `com.tauritavern.client`。对该 bundle 调用 `open` 会打开正式库的数据，而不是当前 `root`。路径不相等时按钮只提示「当前数据目录不是已安装 TauriTavern 的 default-user，未打开正式库」。
-6. 符号链接即使指向正式 `default-user`，`filepath.Clean` 后也不相等，同样不调用 `open`。漏开正式库优先于误开正式库。
+5. 自定义 `-data` 与正式库的关系不能靠主目录下的固定路径判断。`tauritavern-runtime.json` 可以把数据根指到别处，便携模式的安装根也不是 Application Support。安装根未确认时按钮拒绝，不调用 `open`。
+6. 符号链接即使指向正式 `default-user`，比较前也不解析。路径字符串不同则拒绝。`open` 的失败信息可能含有路径，页面只保留固定中文。
 7. `scripts[].content` 在档案记录中可达数 MB。把 `extension_settings` 或单个脚本对象一次反序列化进结构体会留下正文。实现只按键跳过这些值。解码器为了走到下一个键仍会经过字符串，页面状态不保存它们。
 8. `enabled.presets`、`enabled.characters`、`popuped` 和 `button.buttons[].name` 含预设名、角色名或按钮名。这些字符串不进入页面状态。父分组只显示条数。
 9. 档案对个别脚本使用了名称子串。程序若按子串筛选，会漏掉名称不完全相等的条目，也会把调研词写成死数据。页面列出 `scripts[]` 的全部条目，并显示 `name` 原文。
