@@ -26,13 +26,14 @@
 | 普通输入 | `8d67147` | 主树，来源 `4e500ced`；见 [generation.md](./generation.md) | 已集成。未验证。含 `99f73dc`。未接入 `native/`。写回未验 |
 | 页面投影 | `967526f` | 主树 `src/tauri/main/services/yy-live/native-reader.js` | 已集成。未验证。与 TT 的联调未验 |
 | 扩展抽屉 | `8eb63f6f` | 主树，来源 `d1d4a2b` | 已集成。未验证。真实行为未验 |
+| E2E | `1324df3a` | 主树，来源 `c96e937`；记录见 [e2e.md](./e2e.md) | 已集成。待复核。未验证。不代替插件执行、写回或 TT 联调 |
 
 ## 交接表
 
 | 线程/角色 | 负责人 | 分支与基线 | 独占路径 | 接口与状态归属 | 输入与输出 | 测试证据 | 状态 | 待决、依赖与移交条件 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 文档与交接表 | #9 | 基线快照 `8e40905`；只改主树上的三份文档 | `docs/yyTavern/roadmap.md`、`docs/yyTavern/handoff.md`、`docs/yyTavern/README.md` | 维护本表、状态标记与阶段路线；不写代码，不改其他线程的分支文件 | 输入：各线程报告与上表哈希；输出：这三份文档 | `git diff --check` 与文档路径引用检查；不重复执行代码测试 | 已集成（文档随主树提交），未验证 | 组件哈希以上表为准。信息不全的线程不进入集成 |
-| 主树集成与协议 | #1 | 主树 `yy/macos`；协议 `1616618`；导航 `0654889` | 主树合并；`docs/yyTavern/protocol.md`；打包入口 `native/Makefile`、`native/Info.plist`、`native/dist` | 合并顺序、协议文档、完整测试与打包归 #1。管道实现归 #18、#19，投影归 #20，三页内部状态归来源线程 | 输入：待集成的 `0b1b095`、待复核的 `80c396b` 与 `c96e937`，以及 #17 首帧回退的新哈希；输出：进入主树的提交、`yyTavern.app`、测试与实机记录 | 上表已集成项尚无集成后的 `make -C native check`、`make -C native app` 与实机记录 | 协议文档与已上表的主树提交为已集成，未验证；打包未记录 | 真实执行插件、写回、TT 联调未验。移交条件：来源分支冻结并报告哈希后由 #1 合并，验收证据交回 #9 |
+| 主树集成与协议 | #1 | 主树 `yy/macos`；协议 `1616618`；导航 `0654889` | 主树合并；`docs/yyTavern/protocol.md`；打包入口 `native/Makefile`、`native/Info.plist`、`native/dist` | 合并顺序、协议文档、完整测试与打包归 #1。管道实现归 #18、#19，投影归 #20，三页内部状态归来源线程 | 输入：待集成的 `0b1b095`、待复核的 `80c396b`，以及 #17 首帧回退的新哈希；输出：进入主树的提交、`yyTavern.app`、测试与实机记录 | 上表已集成项尚无集成后的 `make -C native check`、`make -C native app` 与实机记录 | 协议文档与已上表的主树提交为已集成，未验证；打包未记录 | 真实执行插件、写回、TT 联调未验。移交条件：来源分支冻结并报告哈希后由 #1 合并，验收证据交回 #9 |
 | 会话阅读 | #3 | 阅读器 `4bd1724`、搜索 `2015e0e` 已在主树 | `native/reader.go`、`native/reader_test.go`、`native/search.go`、`native/search_test.go`；实机口径由 #9 汇总进 [verification.md](./verification.md) | 会话阅读列表、搜索、草稿隔离与实机启动证据归 #3。消息行实现来自 #17 的 `90f8fc66` | 输入：`yy-history` 只读 JSON 与临时数据目录；输出：阅读列表、离界面线程的正文搜索、回归测试 | [verification.md](./verification.md) 的 3 秒启动记录的是修复前 stderr。`62bdd55` 将查询清除移出 Effect。审查 #13 记录目录重试已在主树。无窗基准见该文档 | 已集成，未验证 | 修复后的实机 stderr 未复测。依赖 #1 打包后再做实机验收 |
 | 资源库 | #8 | `e0e156cf` 已在主树，来源 `yy/library` `34cc1181` | `native/resources.go`、`native/resources_ui.go`、`native/resources_test.go`、`docs/yyTavern/resources.md` | `resourcesPage(root)` 的只读状态、按需加载、OpenAI 预设白名单、角色卡元数据与读取预算归 #8。三页顶栏归 #1 | 输入：`worlds/`、`OpenAI Settings/`、`characters/`；输出：只读资源列表与详情 | 审查 #14 记录五项关闭并合入 `e0e156cf`。本表未把它记为已验证 | 已集成，未验证 | 读取预算 `8635458` 已在主树。阶段 1 的实机与打包证据仍缺 |
 | 插件清单 | #6 | `dc738219` 已在主树，含 `671e0ca` 与 `3b4d66e2` | `native/plugins.go`、`native/plugins_test.go`、`docs/yyTavern/plugins.md` | `pluginsPage(root)` 只读清单、启用判定、脚本分层开关、存储包名、仅在标准默认目录且无改写时启动已安装的 TauriTavern。不加载脚本，不改清单或设置 | 输入：扩展 `manifest.json`、`disabledExtensions`、extension-store 第一层目录；输出：清单页与未知项 | 审查未把真实执行记为通过。本表未复跑测试 | 已集成，未验证 | 真实执行插件未验。保留禁用项与内置扩展展示。真实行为归兼容档案，不由清单页宣布通过 |
@@ -42,7 +43,7 @@
 | Rust 宿主管道 | #18 | `yy/host` `0b1b095`，未进入主树 | 尚未报告；范围以 [protocol.md](./protocol.md) §9 的 Rust 行作为起点 | `--yy-native-reader`、同目录 `yyTavern --tt-stdio`、stdin/stdout 帧、拒绝关闭、`handle` / `epoch` / `revision` / `seq`、单笔在途与合并、`yy_publish_projection`、`end` | 输入：JS 上报的 `{target, total, rows}` 或 `null`；输出：发往子进程的 `snapshot` 与 `end` | 无。协议 §10 的 12 条尚未执行 | 已提交，未集成 | `0b1b095` 的提交说明是补上 `changed` 收尾与 `ack` 超时。当前在修进程回收与非 macOS 编译，该修正无新哈希。实现对照 §5 与已决的 §11，不另定帧 |
 | Go 子进程 | #19 | `yy/client` `80c396b`，未进入主树 | 尚未报告；范围以协议 §9 的 Go 行为作为起点 | `--tt-stdio` 下的 `hello`、`subscribe`、`ack`、`cancel`；按绝对 `index` 渲染静态 `text`；`end` 后清空；只有 `changed` 再 `subscribe` | 输入：父进程帧；输出：子进程帧与只读界面。不写聊天 | 无 | 已提交，待复核，未集成 | 提交说明是取消点击绑定当时显示的会话。按已决 §11 实现。发现帧不互通时改实现或回到协议，不另定帧格式 |
 | JS 投影 | #20 | 页面投影 `967526f`、扩展抽屉 `8eb63f6f` 已在主树。`yy/live` 尖端为 `d1d4a2b` | `src/tauri/main/services/yy-live/native-reader.js`、`tests/yy-live-native-reader.test.mjs`、`tests/yy-live-extensions-drawer.test.mjs`、`docs/yyTavern/live.md`；页面接线见 `src/tauri/main/bootstrap.js` | 最近至多 50 条已格式化静态文本，`index` 用整场绝对下标，组成 `{target, total, rows}`，设置 `rich`，离开会话时上报 `null`。不分配句柄或序号，不把投影交给公开宿主 API | 输入：当前聊天的已格式化文本；输出：私有命令 `yy_publish_projection` 的参数 | 审查 #12 记录投影占位已合入 `967526f`。扩展抽屉 `8eb63f6f` 在该审查记录之后进入主树。无 TT 联调记录 | 已集成，未验证 | 与 TT 的联调未验。`text` 不放脚本。依赖 #18 的命令入口。隔离数据，不读真实聊天 |
-| E2E | #21 | `yy/e2e` `c96e937`，未进入主树 | 尚未报告 | 隔离标识下主窗口与弹窗使用非持久 WebView。该提交不代替插件执行、写回或 TT 联调 | 尚未报告 | 无 | 已提交，待复核，未集成 | 复核通过并报告独占路径后才进入集成 |
+| E2E | #21 | `c96e937` 已由 `1324df3a` 进入主树。同目录记录还有 `acddead3`、`c6c4bdb4` | `docs/yyTavern/e2e.md`、`tests/yy-native-e2e/` | 隔离标识下主窗口与弹窗使用非持久 WebView。`e2e.md` 的第一步工具覆盖管道帧的一部分，并写明 TT 完整联调不在该工具内 | 输入：临时编译的 `yyTavern --tt-stdio` 与合成帧；输出：`e2e.md` 与 `tests/yy-native-e2e/` | 本表未复跑。该文件写明样例通过只说明帧字节与校验器一致 | 已集成，待复核，未验证 | 真实执行插件、写回、TT 联调未验 |
 
 ## 已决定
 
