@@ -23,7 +23,7 @@
 
 已创建的页面放在 `Hidden` 列里。离开页面只隐藏，不拆掉。滚动、选中项、草稿，以及插件页里点击「打开原版扩展环境」后的拒绝文案，切回后仍在。
 
-`pluginsPage` 只接收当前 `root`。测试使用 `t.TempDir()`，路径不是正式 `default-user`，点击按钮只显示「当前数据目录不是已安装 TauriTavern 的 default-user，未打开正式库」，不执行 `open`。
+`pluginsPage` 只接收当前 `root`。测试使用 `t.TempDir()`。该路径不是标准默认目录时，页面显示「当前不是标准默认目录，未启动已安装的 TauriTavern」。点击「打开原版扩展环境」后，这句文案再增加一条，不出现「已请求打开 com.tauritavern.client」，不执行 `open`。离开后再回到插件页，点击增加的这条文案仍在。
 
 ## 测试
 
