@@ -381,6 +381,38 @@ func TestHelperScriptShapes(t *testing.T) {
 		}
 	})
 
+	t.Run("content cut after disable list", func(t *testing.T) {
+		root := t.TempDir()
+		writePluginFile(t, root, "extensions/Stop/manifest.json", `{"display_name":"示例扩展","version":"1.2.3"}`)
+		writePluginFile(t, root, "settings.json", `{"extension_settings":{"disabledExtensions":["third-party/Stop"],"tavern_helper":{"script":{"scripts":[{"name":"SECRET_CONTENT_CUT","content":"SECRET_HALF"`)
+		page, err := loadPluginPage(t.Context(), root)
+		if err != nil || page.EnabledKnown || page.EnablementNote != "settings.json 无法读取 extension_settings.disabledExtensions，不判断启用状态" || rowByFolder(page, "Stop").Enablement != "启用未知" {
+			t.Fatalf("%v %+v", err, page)
+		}
+		if len(page.Scripts.Items) != 0 || page.Scripts.Main != "未知" || page.Scripts.ListNote != "settings.json 无法读取 tavern_helper.script，不判断脚本状态" {
+			t.Fatalf("%+v", page.Scripts)
+		}
+		if strings.Contains(fmt.Sprintf("%+v", page), "SECRET_CONTENT_CUT") || strings.Contains(fmt.Sprintf("%+v", page), "SECRET_HALF") {
+			t.Fatalf("%+v", page)
+		}
+	})
+
+	t.Run("root cut after both fields", func(t *testing.T) {
+		root := t.TempDir()
+		writePluginFile(t, root, "extensions/Stop/manifest.json", `{"display_name":"示例扩展","version":"1.2.3"}`)
+		writePluginFile(t, root, "settings.json", `{"extension_settings":{"disabledExtensions":["third-party/Stop"],"tavern_helper":{"script":{"enabled":{"global":false},"scripts":[{"name":"SECRET_ROOT_CUT","enabled":true}]}}}`)
+		page, err := loadPluginPage(t.Context(), root)
+		if err != nil || page.EnabledKnown || page.EnablementNote != "settings.json 无法读取 extension_settings.disabledExtensions，不判断启用状态" || rowByFolder(page, "Stop").Enablement != "启用未知" {
+			t.Fatalf("%v %+v", err, page)
+		}
+		if len(page.Scripts.Items) != 0 || page.Scripts.Main != "未知" || page.Scripts.ListNote != "settings.json 无法读取 tavern_helper.script，不判断脚本状态" {
+			t.Fatalf("%+v", page.Scripts)
+		}
+		if strings.Contains(fmt.Sprintf("%+v", page), "SECRET_ROOT_CUT") {
+			t.Fatalf("%+v", page)
+		}
+	})
+
 	t.Run("missing file", func(t *testing.T) {
 		page, err := loadPluginPage(t.Context(), t.TempDir())
 		if err != nil || page.EnabledKnown || page.EnablementNote != "未找到 settings.json，不判断启用状态" || page.Scripts.ListNote != "未找到 settings.json，不判断脚本状态" || page.Scripts.Main != "未知" {
@@ -409,4 +441,107 @@ func TestHelperScriptShapes(t *testing.T) {
 			t.Fatal("settings.json 被改写")
 		}
 	})
+}
+
+func TestExtensionDiscovery(t *testing.T) {
+	data := t.TempDir()
+	root := filepath.Join(data, "default-user")
+	writePluginFile(t, root, "extensions/shared/manifest.json", `{"display_name":"本地共享","version":"1.0.0","updata":"SECRET_LOCAL_MANIFEST"}`)
+	writePluginFile(t, root, "extensions/shared/index.js", "SECRET_LOCAL_SCRIPT")
+	writePluginFile(t, root, "extensions/recovered/.gitkeep", "")
+	writePluginFile(t, root, "extensions/deleted/.gitkeep", "")
+	writePluginFile(t, root, "extensions/broken/manifest.json", `[]`)
+	writePluginFile(t, data, "extensions/third-party/shared/manifest.json", `{"display_name":"全局共享","version":"9.0.0","updata":"SECRET_GLOBAL_MANIFEST"}`)
+	writePluginFile(t, data, "extensions/third-party/shared/index.js", "SECRET_GLOBAL_SCRIPT")
+	writePluginFile(t, data, "extensions/third-party/recovered/manifest.json", `{"display_name":"全局恢复","version":"2.0.0"}`)
+	writePluginFile(t, data, "extensions/third-party/recovered/index.js", "SECRET_RECOVERED_SCRIPT")
+	writePluginFile(t, data, "extensions/third-party/broken/manifest.json", `{"display_name":"全局坏清单","version":"3.0.0"}`)
+	writePluginFile(t, data, "extensions/third-party/bad-global/manifest.json", `[]`)
+	writePluginFile(t, data, "extensions/third-party/no-manifest/.gitkeep", "")
+	writePluginFile(t, data, "extensions/third-party/.hidden/manifest.json", `{"display_name":"隐藏全局","version":"1"}`)
+	writePluginFile(t, data, "extensions/third-party/not-dir.txt", `{"display_name":"全局文件","version":"1"}`)
+	writePluginFile(t, data, "extensions/bundled/manifest.json", `{"display_name":"SECRET_BUNDLED","version":"1"}`)
+	writePluginFile(t, data, "chats/secret.txt", "SECRET_PARENT")
+	writePluginFile(t, root, "settings.json", `{"extension_settings":{"disabledExtensions":["third-party/shared","recovered"]}}`)
+
+	page, err := loadPluginPage(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob := fmt.Sprintf("%+v", page)
+	for _, marker := range []string{"SECRET_LOCAL_MANIFEST", "SECRET_LOCAL_SCRIPT", "SECRET_GLOBAL_MANIFEST", "SECRET_GLOBAL_SCRIPT", "SECRET_RECOVERED_SCRIPT", "SECRET_BUNDLED", "SECRET_PARENT", "全局共享", "全局坏清单", "隐藏全局", "全局文件"} {
+		if strings.Contains(blob, marker) {
+			t.Fatalf("结果包含 %s\n%s", marker, blob)
+		}
+	}
+	shared := rowByFolder(page, "shared")
+	if shared.Name != "本地共享" || shared.Source != "本地" || shared.EnablementName != "third-party/shared" || shared.Enablement != "已禁用" || shared.Version != "1.0.0" {
+		t.Fatalf("%+v", shared)
+	}
+	recovered := rowByFolder(page, "recovered")
+	if recovered.Name != "全局恢复" || recovered.Source != "全局" || recovered.EnablementName != "third-party/recovered" || recovered.Enablement != "已启用" || recovered.Version != "2.0.0" {
+		t.Fatalf("%+v", recovered)
+	}
+	if len(page.Installed) != 2 || strings.Join(page.Rejected, "|") != "broken：manifest.json 不是 JSON 对象|deleted：无 manifest.json|recovered：无 manifest.json|全局 bad-global：manifest.json 不是 JSON 对象" {
+		t.Fatalf("%+v", page)
+	}
+
+	plain := t.TempDir()
+	writePluginFile(t, plain, "extensions/On/manifest.json", `{"display_name":"普通扩展","version":"1.0.0"}`)
+	writePluginFile(t, filepath.Dir(plain), "extensions/third-party/Evil/manifest.json", `{"display_name":"SECRET_EVIL","version":"1"}`)
+	writePluginFile(t, filepath.Dir(plain), "chats/secret.txt", "SECRET_PLAIN_PARENT")
+	plainPage, err := loadPluginPage(t.Context(), plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainBlob := fmt.Sprintf("%+v", plainPage)
+	if strings.Contains(plainBlob, "SECRET_EVIL") || strings.Contains(plainBlob, "SECRET_PLAIN_PARENT") || len(plainPage.Installed) != 1 || rowByFolder(plainPage, "On").Source != "本地" {
+		t.Fatalf("%+v", plainPage)
+	}
+
+	w := ui.NewTester(func() { pluginsPage(root) }, 1160, 820)
+	defer w.Close()
+	waitFor(t, w, "本地共享")
+	for _, text := range []string{"来源 本地", "来源 全局", "third-party/shared", "third-party/recovered", "全局恢复", "已禁用", "已启用", "未列入", "全局 bad-global：manifest.json 不是 JSON 对象"} {
+		if !w.HasExactText(text) {
+			t.Fatalf("未显示 %q，当前 %v", text, w.Texts())
+		}
+	}
+	for _, marker := range []string{"SECRET_PARENT", "SECRET_GLOBAL_SCRIPT", "全局共享", "SECRET_BUNDLED"} {
+		if w.HasText(marker) {
+			t.Fatalf("界面出现 %s", marker)
+		}
+	}
+}
+
+func TestManifestHooks(t *testing.T) {
+	root := t.TempDir()
+	writePluginFile(t, root, "extensions/Arr/manifest.json", `{"display_name":"数组钩子","version":"1.0.0","hooks":["SECRET_HOOK"]}`)
+	writePluginFile(t, root, "extensions/Str/manifest.json", `{"display_name":"字符串钩子","version":"1.0.0","hooks":"SECRET_HOOK_STR"}`)
+	writePluginFile(t, root, "extensions/Nil/manifest.json", `{"display_name":"空钩子","version":"1.0.0","hooks":null}`)
+	writePluginFile(t, root, "extensions/Obj/manifest.json", `{"display_name":"对象钩子","version":"1.0.0","hooks":{}}`)
+	writePluginFile(t, root, "extensions/Bad/manifest.json", `[]`)
+	page, err := loadPluginPage(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob := fmt.Sprintf("%+v", page)
+	for _, marker := range []string{"SECRET_HOOK", "SECRET_HOOK_STR"} {
+		if strings.Contains(blob, marker) {
+			t.Fatalf("结果包含 %s\n%s", marker, blob)
+		}
+	}
+	for _, folder := range []string{"Arr", "Str", "Nil"} {
+		row := rowByFolder(page, folder)
+		if row.Name == "" || row.Source != "本地" || row.EnablementName != "third-party/"+folder || !strings.Contains(row.Limits, "hooks 不是对象，未采用。") {
+			t.Fatalf("%s %+v", folder, row)
+		}
+	}
+	obj := rowByFolder(page, "Obj")
+	if obj.Name != "对象钩子" || strings.Contains(obj.Limits, "hooks 不是对象") {
+		t.Fatalf("%+v", obj)
+	}
+	if len(page.Installed) != 4 || strings.Join(page.Rejected, "|") != "Bad：manifest.json 不是 JSON 对象" {
+		t.Fatalf("%+v", page)
+	}
 }

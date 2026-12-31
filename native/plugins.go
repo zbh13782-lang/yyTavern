@@ -45,7 +45,7 @@ type helperScript struct {
 }
 
 type pluginRow struct {
-	Folder, Name, Version, Purpose, Enablement, Limits string
+	Folder, Name, Version, Purpose, Enablement, Limits, Source, EnablementName string
 }
 
 func pluginsPage(root string) {
@@ -92,7 +92,8 @@ func showPlugins(page pluginPage) {
 			for _, row := range page.Installed {
 				ui.Column().Style(s.Gap(4)).Children(func() {
 					ui.Text(row.Name).Style(s.FontWeight(s.Semibold), s.MaxLines(1))
-					ui.Text(row.Folder).Style(muted, s.MaxLines(1))
+					ui.Text(row.EnablementName).Style(muted, s.MaxLines(1))
+					ui.Text("来源 "+row.Source).Style(muted, s.MaxLines(1))
 					ui.Text(row.Version).Style(muted, s.MaxLines(1))
 					ui.Row().Style(s.Gap(8)).Children(func() {
 						ui.Text("已安装")
@@ -169,7 +170,7 @@ func loadPluginPage(ctx context.Context, root string) (pluginPage, error) {
 	page.EnabledKnown = known
 	page.EnablementNote = note
 	page.Scripts = scripts
-	installed, rejected, err := readInstalled(ctx, filepath.Join(root, "extensions"), disabled, known)
+	installed, rejected, err := readInstalled(ctx, root, disabled, known)
 	if err != nil {
 		return pluginPage{}, err
 	}
@@ -183,45 +184,98 @@ func loadPluginPage(ctx context.Context, root string) (pluginPage, error) {
 	return page, nil
 }
 
-func readInstalled(ctx context.Context, dir string, disabled map[string]struct{}, known bool) ([]pluginRow, []string, error) {
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil, nil
-	}
+func readInstalled(ctx context.Context, root string, disabled map[string]struct{}, known bool) ([]pluginRow, []string, error) {
+	installed, rejected, shadowed, err := readExtensionLevel(ctx, filepath.Join(root, "extensions"), "本地", nil, disabled, known, true)
 	if err != nil {
 		return nil, nil, err
+	}
+	if filepath.Base(filepath.Clean(root)) != "default-user" {
+		sortPlugins(installed, rejected)
+		return installed, rejected, nil
+	}
+	globalRows, globalRejected, _, err := readExtensionLevel(ctx, filepath.Join(filepath.Dir(root), "extensions", "third-party"), "全局", shadowed, disabled, known, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	installed = append(installed, globalRows...)
+	rejected = append(rejected, globalRejected...)
+	sortPlugins(installed, rejected)
+	return installed, rejected, nil
+}
+
+func sortPlugins(installed []pluginRow, rejected []string) {
+	slices.SortFunc(installed, func(a, b pluginRow) int { return strings.Compare(a.Folder, b.Folder) })
+	slices.Sort(rejected)
+}
+
+func readExtensionLevel(ctx context.Context, dir, source string, skip map[string]struct{}, disabled map[string]struct{}, known, reportMissing bool) ([]pluginRow, []string, map[string]struct{}, error) {
+	shadowed := map[string]struct{}{}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, shadowed, nil
+	}
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	var installed []pluginRow
 	var rejected []string
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		name := entry.Name()
 		if name == "" || strings.HasPrefix(name, ".") {
 			continue
 		}
+		if _, taken := skip[name]; taken {
+			continue
+		}
 		path := filepath.Join(dir, name)
 		info, err := os.Stat(path)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if !info.IsDir() {
 			continue
 		}
+		present, err := manifestPresent(path)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if present {
+			shadowed[name] = struct{}{}
+		}
 		row, reason, err := readPlugin(path, name, disabled, known)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
-		if reason != "" {
-			rejected = append(rejected, name+"："+reason)
+		if reason == "无 manifest.json" && !reportMissing {
 			continue
 		}
+		if reason != "" {
+			label := name
+			if source == "全局" {
+				label = "全局 " + name
+			}
+			rejected = append(rejected, label+"："+reason)
+			continue
+		}
+		row.Source = source
+		row.EnablementName = thirdPartyPrefix + name
 		installed = append(installed, row)
 	}
-	slices.SortFunc(installed, func(a, b pluginRow) int { return strings.Compare(a.Folder, b.Folder) })
-	slices.Sort(rejected)
-	return installed, rejected, nil
+	return installed, rejected, shadowed, nil
+}
+
+func manifestPresent(dir string) (bool, error) {
+	_, err := os.Stat(filepath.Join(dir, "manifest.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func readPlugin(dir, folder string, disabled map[string]struct{}, known bool) (pluginRow, string, error) {
@@ -251,15 +305,15 @@ func readPlugin(dir, folder string, disabled map[string]struct{}, known bool) (p
 }
 
 type manifestDoc struct {
-	DisplayName json.RawMessage            `json:"display_name"`
-	Version     json.RawMessage            `json:"version"`
-	Description json.RawMessage            `json:"description"`
-	MinClient   json.RawMessage            `json:"minimum_client_version"`
-	Requires    json.RawMessage            `json:"requires"`
-	Depends     json.RawMessage            `json:"dependencies"`
-	JS          json.RawMessage            `json:"js"`
-	CSS         json.RawMessage            `json:"css"`
-	Hooks       map[string]json.RawMessage `json:"hooks"`
+	DisplayName json.RawMessage `json:"display_name"`
+	Version     json.RawMessage `json:"version"`
+	Description json.RawMessage `json:"description"`
+	MinClient   json.RawMessage `json:"minimum_client_version"`
+	Requires    json.RawMessage `json:"requires"`
+	Depends     json.RawMessage `json:"dependencies"`
+	JS          json.RawMessage `json:"js"`
+	CSS         json.RawMessage `json:"css"`
+	Hooks       json.RawMessage `json:"hooks"`
 }
 
 func parseManifest(raw []byte) (manifestDoc, bool) {
@@ -322,15 +376,33 @@ func limitsOf(doc manifestDoc) string {
 	} else if declared {
 		parts = append(parts, "声明了 css 入口，未读取样式。")
 	}
-	if len(doc.Hooks) > 0 {
-		keys := make([]string, 0, len(doc.Hooks))
-		for key := range doc.Hooks {
-			keys = append(keys, key)
-		}
-		slices.Sort(keys)
-		parts = append(parts, "钩子 "+strings.Join(keys, "、")+"。")
+	if text := hookLimit(doc.Hooks); text != "" {
+		parts = append(parts, text)
 	}
 	return strings.Join(parts, "")
+}
+
+func hookLimit(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return ""
+	}
+	if trimmed == "null" || trimmed[0] != '{' {
+		return "hooks 不是对象，未采用。"
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil {
+		return "hooks 不是对象，未采用。"
+	}
+	if len(obj) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(obj))
+	for key := range obj {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	return "钩子 " + strings.Join(keys, "、") + "。"
 }
 
 func fieldLimit(name string, raw json.RawMessage) []string {
