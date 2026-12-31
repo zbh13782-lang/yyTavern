@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -39,6 +40,11 @@ func livePage(in io.ReadCloser, out io.WriteCloser, errW io.Writer) {
 			})
 			return nil
 		}, req)
+		// 只在真实事件循环里退出。界面测试没有 App.Run。关窗已经取消上下文，再 Quit 会在关闭过程里重入。
+		if ctx.Err() != nil || !mygo.App.IsReady() {
+			return
+		}
+		mygo.App.Quit()
 	}()
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.DynamicOn(state.Get, func(st *liveState) {

@@ -368,6 +368,25 @@ func TestLiveWindowClose(t *testing.T) {
 	})
 }
 
+func TestLiveCancelThenClose(t *testing.T) {
+	r := startPipe(t, true)
+	r.prime()
+	r.cancelReq <- struct{}{}
+	if got := r.read(); got != `{"v":1,"type":"cancel","handle":"h-1","epoch":1}` {
+		t.Fatalf("cancel: %s", got)
+	}
+	r.cancel()
+	if err := r.waitErr(); err != nil {
+		t.Fatal(err)
+	}
+	if r.stderr.Len() != 0 {
+		t.Fatalf("关闭前取消写了标准错误: %s", r.stderr.String())
+	}
+	if _, err := readLine(r.hostIn, maxFrame); !errors.Is(err, io.EOF) {
+		t.Fatalf("关闭后仍写出帧: %v", err)
+	}
+}
+
 func TestLiveBeforeReady(t *testing.T) {
 	r := startPipe(t, false)
 	r.write(exampleSnapshot)
