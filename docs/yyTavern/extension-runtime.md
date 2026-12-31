@@ -2,7 +2,7 @@
 
 日期：2026-12-31。下一轮真实扩展适配只走这一条：扩展与脚本继续在已经运行的 TT 主 WebView 里执行。MyGo 承接当前聊天时，把该 WebView 呈现到同一会话的扩展面板。依据是 [compatibility.md](./compatibility.md)、[parity.md](./parity.md)、[protocol.md](./protocol.md) 与下文源码。本文不改代码。未读本机用户目录。
 
-已决定：JS 与 DOM 的权威是同一 TT 进程里标签为 `main` 的 WebView。内置事件只经现有打开聊天与抽屉入口发出。插件清单和「打开原版扩展环境」不代替兼容。受限只读协议 v1 不增加通用 JS 执行、任意命令或第二份持久化。
+已决定：JS 与 DOM 的权威是同一 TT 进程里标签为 `main` 的 WebView。第一刀只在父进程内执行，目标必须与 WebView 当前聊天一致；已经切换就拒绝并提示，不切回，不触发聊天加载。窗口显示之后打开已有扩展面板；面板已打开时保持打开。插件清单和「打开原版扩展环境」不代替兼容。现行 v1 不增加帧，也不向插件开放任意命令。
 
 ## 现有入口
 
@@ -14,19 +14,32 @@
 
 聊天虚拟化：`isChatVirtualizationEnabled()` 读已初始化的 `chat_virtualization_enabled`（`chat-virtualization-state.js`）。仓库默认状态文件里该值为 false（`src/tauri/web-host/default-state.json`）。为 true 时，`APP_READY` 之前调用 `activateRequiredChatSurfaceExtensions`（`src/script.js`）。该函数提前激活已启用的代码块渲染扩展，以及 manifest 含 `hooks.chatSurface` 的扩展（`src/scripts/extensions.js`）。硬编码能力是 JS-Slash-Runner 的 `js-slash-runner/message-runtime`（`tavern_helper.render.enabled !== false`）和 LittleWhiteBox。JS-Slash-Runner 的 manifest 只有 `hooks.activate`，没有 `chatSurface`。虚拟化关闭时，渲染条数是 `power_user.chat_truncation`，默认 100。扩展看到的会话切换来自 `getChatResult` 发出的 `CHAT_CHANGED`，其前有 `CHAT_LOADED`。角色入口是 `selectCharacterById(id, { chatFile })`，群聊入口是 `openGroupChat(groupId, chatId)`。
 
-## 第一刀：返回同一会话的扩展面板
+## 第一刀：父进程打开当前会话的扩展面板
 
-动作在父进程执行，不进入 v1 帧。父进程使用它已经持有的当前投影 `target`（`kind`、`id`、`chatId`，约束见 [protocol.md](./protocol.md) §4）。载荷只有这三项，不含路径、脚本或命令字符串。
+动作只在父进程内执行，不进入 v1 帧，也不注册成插件命令。父进程使用它已经持有的当前投影 `target`（`kind`、`id`、`chatId`，约束见 [protocol.md](./protocol.md) §4）。比较对象是 WebView 已经加载的聊天。`selectCharacterById` 与 `openGroupChat` 仍然是聊天加载入口，本动作不调用它们。
 
-1. 调用 `present_main_window`，窗口标签 `main`。
-2. 页面把该 `target` 与已加载会话比较。已经是同一会话时不重新加载。角色不一致时只调用 `selectCharacterById`；群聊不一致时只调用 `openGroupChat`。由此发出既有的 `CHAT_LOADED` 与 `CHAT_CHANGED`。找不到对应角色或群时停止，不打开另一份聊天，不写设置。
-3. 沿既有 `.drawer-opener` 打开 `#extensions-settings-button`。不注入节点，不替换 `#send_textarea`，不另写 `extension_settings`。
+1. 读取 WebView 当前聊天的 `kind`、`id`、`chatId`。三者与当前投影 `target` 一致才继续。任一不一致、当前没有聊天、或 `target` 尚未写出：拒绝。提示说明当前聊天已经不是该目标。不调用 `present_main_window` 的成功路径，不打开扩展面板，不发出 `CHAT_CHANGED` 或 `CHAT_LOADED`，不写 `chat[]` 与设置。
+2. 一致时调用 `present_main_window`，窗口标签 `main`。
+3. 窗口显示后，按 `doDrawerOpenClick` 打开 `#extensions-settings-button`。该函数在 `isTopLevelDrawerOpen` 为真时直接返回（`src/script.js`）。因此再次执行保持抽屉打开。不调用 `doNavbarIconClick` 的关闭分支，该分支会 `setTopLevelDrawerOpen(panel, false)`。不注入节点，不替换 `#send_textarea`，不另写 `extension_settings`。
 
 `open -b` 仍只表示启动已安装正式库。它不携带投影 `target`，不能当作本动作。插件清单只显示安装与启用字段，不加载脚本。
 
-子进程按钮要发起这同一次点击，必须另有一个闭集动作。v1 把未知 `type` 视为非法并关闭连接（[protocol.md](./protocol.md) §7）。本轮不把该动作写入 v1。
+## v2 待协商：`openExtensions(handle, epoch)`
 
-请 Codex 决策：第一刀是否只做父进程侧（推荐，不改 v1）。若要求 MyGo 插件页按钮直接触发，需要在 v1 之外单定一个不含脚本的固定动作；证据是当前子进程只能写 v1 帧，而 v1 没有该类型。
+未打通。下面是后续协商的固定动作，当前没有帧、没有命令、没有子进程发送路径。v1 的类型仍只有 [protocol.md](./protocol.md) §3 的七种。现在若在 v1 管道里写出这个名字，按 §7 的未知类型关闭连接。
+
+协商完成后的形状：
+
+| 项 | 约束 |
+| --- | --- |
+| 名称 | 固定为 `openExtensions`。不接受别名，不接受由调用方给出的命令字符串 |
+| 参数 | 只有 `handle` 与 `epoch`。`handle` 是父进程已分配的非空字符串，`epoch` 是正安全整数，含义与 [protocol.md](./protocol.md) §4 相同 |
+| 发送者 | 只有父进程当前拉起、且这次连接已完成 `hello` / `ready` 的那个 `--tt-stdio` 子进程 |
+| 身份 | 只接受与当前已写出快照一致的 `handle` + `epoch`。已 `end` 的旧 `handle`、`epoch` 不一致、连接未 `ready`、尚无当前会话：拒绝，状态写明未授权或已过期 |
+| 拒绝字段 | 路径、脚本、选择器、扩展名，以及任何未声明字段。不向插件提供可传入这些值的命令 |
+| 执行 | 用该 `handle` 上父进程已有的 `target` 做第一刀的同一比较。WebView 当前聊天已经不同：拒绝并提示，不加载、不切回。一致时才 `present_main_window`，再按 `doDrawerOpenClick` 打开扩展抽屉；已打开则保持打开 |
+
+未打通时的可见状态：子进程不能发送 `openExtensions`；父进程没有对应接收；插件页按钮仍是 `open -b`，状态保持「未实现」。第一刀不依赖这个动作。
 
 ## 验收
 
@@ -34,13 +47,13 @@
 
 | 步骤 | 通过标准 |
 | --- | --- |
-| 父进程持有合成投影 `target` 后执行本动作 | 标签 `main` 被 `show` 并获得焦点；未启动第二个 `com.tauritavern.client` |
-| WebView 已在该 `chatId` | 不调用 `selectCharacterById` / `openGroupChat`；`#rm_extensions_block` 离开 `closedDrawer`；`#send_textarea` 仍是原节点 |
-| WebView 在另一会话 | 只经上述入口切到该 `target`，并出现一次 `CHAT_CHANGED`；抽屉随后打开 |
-| `target` 无法解析 | 抽屉保持关闭，当前 `chat[]` 与设置文件字节不变 |
+| 父进程持有合成投影，且 WebView 的 `kind`、`id`、`chatId` 与之相同 | 标签 `main` 被 `show` 并获得焦点；`#rm_extensions_block` 离开 `closedDrawer`；未调用 `selectCharacterById` / `openGroupChat`；未启动第二个 `com.tauritavern.client` |
+| 抽屉已经打开时再执行一次 | 抽屉保持打开；不进入 `doNavbarIconClick` 的关闭分支 |
+| WebView 已在另一会话，或当前没有聊天 | 动作为拒绝并带提示；不呈现为成功打开；无 `CHAT_CHANGED` / `CHAT_LOADED`；`chat[]` 与设置字节不变 |
 | 插件页「打开原版扩展环境」 | 行为仍是 `open -b` 的正式库限制；不把它记为同一会话已打开 |
 | 虚拟化默认 false | 未走 `activateRequiredChatSurfaceExtensions`；渲染条数不超过 `chat_truncation` |
 | v1 管道 | 帧类型仍只有 [protocol.md](./protocol.md) §3 的七种；无 JS 字符串，无第二份聊天写入 |
+| `openExtensions` | 状态为未实现。v1 上出现该名字则连接按未知类型关闭。不存在接受路径、脚本或选择器的插件命令 |
 
 ## 其后的原生适配
 
