@@ -1,0 +1,11 @@
+[package]
+name = "yy-history"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+serde_json.workspace = true
+tokio = { version = "1", default-features = false, features = ["macros", "rt"] }
+tt-adapter-storage-core = { path = "../tt-adapter-storage-core" }

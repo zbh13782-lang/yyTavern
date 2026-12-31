@@ -2372,7 +2372,7 @@ async fn read_character_chat_messages_returns_selected_messages_and_total_count(
             "is_system": false,
             "send_date": "2026-01-01T00:00:00.000Z",
             "mes": "first message",
-            "extra": {},
+            "extra": {"display_text": "译文"},
         }),
         json!({
             "name": "Alice",

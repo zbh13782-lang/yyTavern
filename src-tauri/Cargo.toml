@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/yy-history",
     "crates/tauritavern",
     "crates/tt-domain",
     "crates/tt-contracts",

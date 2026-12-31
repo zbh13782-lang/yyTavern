@@ -10913,6 +10913,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "yy-history"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "tt-adapter-storage-core",
+]
+
+[[package]]
 name = "zbus"
 version = "5.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
