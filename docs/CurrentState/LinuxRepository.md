@@ -1,6 +1,6 @@
 # Linux 分发现状
 
-本文记录 TauriTavern 当前的 Linux 分发方式、信任身份和维护边界。Linux 系统软件源默认使用 `stable`；Canary 有独立路径，不会混入 Stable 索引。
+本文记录 TauriTavern 宿主当前的 Linux 分发方式、信任身份和维护边界。软件源与安装包属于上游 TauriTavern。yyTavern 原生界面的构建记录在 [yyTavern 文档](../yyTavern/README.md)。Linux 系统软件源默认使用 `stable`；Canary 有独立路径，不会混入 Stable 索引。
 
 ## 支持范围
 
