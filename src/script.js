@@ -405,6 +405,14 @@ import { SimpleMutex } from './scripts/util/SimpleMutex.js';
 import { initPopupMenu } from './scripts/popup-menu.js';
 import { createGenerationIdleGate } from './scripts/util/generation-idle-gate.js';
 import { shouldEmitCharacterMessageEvents, shouldUnblockGenerationAfterUnhandledError } from './scripts/util/generation-lifecycle.js';
+import {
+    ChatChangedBeforeSendError,
+    assertProvidedNormalSendApplicable,
+    assertProvidedSendStillCurrent,
+    readNormalSendInput,
+    resolveNormalSendCommandInput,
+    resolveNormalSendUserText,
+} from './scripts/tauri/generation/normal-send-input.js';
 import { AudioPlayer } from './scripts/audio-player.js';
 import { evaluateMacroEnv, captureContext as captureMacroContext } from './scripts/macros/macro-system.js';
 import { MacroEnvBuilder } from './scripts/macros/engine/MacroEnvBuilder.js';
@@ -3971,12 +3979,12 @@ export async function generateQuietPrompt({ quietPrompt = '', quietToLoud = fals
  * @param {string} message Text to be sent
  * @returns {Promise<boolean>} Whether the message sending was interrupted
  */
-export async function processCommands(message) {
+export async function processCommands(message, { clearChatInput = true } = {}) {
     if (!message || !message.trim().startsWith('/')) {
         return false;
     }
     await executeSlashCommandsOnChatInput(message, {
-        clearChatInput: true,
+        clearChatInput,
     });
     return true;
 }
@@ -5327,7 +5335,46 @@ async function prepareLegacyMcpGenerationContext(dryRun) {
     }
 }
 
-async function GenerateInternal(type, { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, jsonSchema = null, depth = 0, agentMode = false, agentProfileId = null, agentContextPolicy = null, agentSystemPrompt = null, quietToolRequest = null, [LEGACY_MCP_GENERATION_CONTEXT]: inheritedLegacyMcpContext = null } = {}, dryRun = false) {
+function currentNormalSendIdentity() {
+    return {
+        groupId: selected_group || null,
+        characterId: selected_group ? null : (this_chid ?? null),
+        chatId: getCurrentChatId() ?? null,
+    };
+}
+
+async function GenerateInternal(type, options = {}, dryRun = false) {
+    const providedSend = readNormalSendInput(options);
+    assertProvidedNormalSendApplicable(providedSend, {
+        type,
+        dryRun,
+        depth: options.depth ?? 0,
+        groupId: selected_group || null,
+    });
+    if (providedSend) {
+        assertProvidedSendStillCurrent(providedSend, currentNormalSendIdentity());
+    }
+
+    let {
+        automatic_trigger,
+        force_name2,
+        quiet_prompt,
+        quietToLoud,
+        skipWIAN,
+        force_chid,
+        signal,
+        quietImage,
+        quietName,
+        jsonSchema = null,
+        depth = 0,
+        agentMode = false,
+        agentProfileId = null,
+        agentContextPolicy = null,
+        agentSystemPrompt = null,
+        quietToolRequest = null,
+        [LEGACY_MCP_GENERATION_CONTEXT]: inheritedLegacyMcpContext = null,
+    } = options;
+
     console.log('Generate entered');
     setGenerationProgress(0);
     generation_started = new Date();
@@ -5350,7 +5397,22 @@ async function GenerateInternal(type, { automatic_trigger, force_name2, quiet_pr
     const isImpersonate = type == 'impersonate';
 
     if (!(dryRun || depth || type == 'regenerate' || type == 'swipe' || type == 'quiet')) {
-        const interruptedByCommand = await processCommands(String($('#send_textarea').val()));
+        let commandInput;
+        try {
+            commandInput = resolveNormalSendCommandInput({
+                provided: providedSend,
+                currentIdentity: currentNormalSendIdentity(),
+                readComposer: () => $('#send_textarea').val(),
+            });
+        } catch (error) {
+            if (error instanceof ChatChangedBeforeSendError) {
+                unblockGeneration(type);
+            }
+            throw error;
+        }
+        const interruptedByCommand = await processCommands(commandInput.text, {
+            clearChatInput: commandInput.slashClearsComposer,
+        });
 
         if (interruptedByCommand) {
             //$("#send_textarea").val('')[0].dispatchEvent(new Event('input', { bubbles:true }));
@@ -5383,6 +5445,17 @@ async function GenerateInternal(type, { automatic_trigger, force_name2, quiet_pr
             throw new Error('Server unreachable');
         }
 
+        if (providedSend) {
+            try {
+                assertProvidedSendStillCurrent(providedSend, currentNormalSendIdentity());
+            } catch (error) {
+                if (error instanceof ChatChangedBeforeSendError) {
+                    unblockGeneration(type);
+                }
+                throw error;
+            }
+        }
+
         // Hide swipes if not in a dry run.
         hideSwipeButtons();
         // If generated any message, set the flag to indicate it can't be recreated again.
@@ -5390,6 +5463,12 @@ async function GenerateInternal(type, { automatic_trigger, force_name2, quiet_pr
     }
 
     if (selected_group && !is_group_generating) {
+        if (providedSend) {
+            // Group sending still reads and clears the composer itself.
+            unblockGeneration(type);
+            assertProvidedSendStillCurrent(providedSend, currentNormalSendIdentity());
+            throw new TypeError('provided normal send does not apply to group chats');
+        }
         if (!dryRun) {
             // Returns the promise that generateGroupWrapper returns; resolves when generation is done
             return generateGroupWrapper(false, type, { quiet_prompt, force_chid, signal: abortController.signal, quietImage, jsonSchema, quietToolRequest });
@@ -5441,8 +5520,15 @@ async function GenerateInternal(type, { automatic_trigger, force_name2, quiet_pr
     let textareaText;
     if (type !== 'regenerate' && type !== 'swipe' && type !== 'quiet' && !isImpersonate && !dryRun && !depth) {
         is_send_press = true;
-        textareaText = String($('#send_textarea').val());
-        $('#send_textarea').val('')[0].dispatchEvent(new Event('input', { bubbles: true }));
+        const userInput = resolveNormalSendUserText({
+            provided: providedSend,
+            currentIdentity: currentNormalSendIdentity(),
+            readComposer: () => $('#send_textarea').val(),
+        });
+        textareaText = userInput.text;
+        if (userInput.clearComposer) {
+            $('#send_textarea').val('')[0].dispatchEvent(new Event('input', { bubbles: true }));
+        }
     } else {
         textareaText = '';
         if (lastMessage?.is_user) {
