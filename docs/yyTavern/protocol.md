@@ -6,7 +6,7 @@
 
 ## 1. 开关与进程
 
-TT 宿主只有在进程启动参数中带有显式 `--yy-native-reader` 时才启动子程序。未带该参数时不创建子进程，页面侧没有原生订阅。
+`yy_native_reader_enabled()` 返回布尔值。TT 宿主只有在进程启动参数中带有显式 `--yy-native-reader` 时该函数为 `true`，并才启动子程序。为 `false` 时不创建子进程，页面侧没有原生订阅。
 
 子程序是宿主可执行文件同目录下的固定文件 `yyTavern`，参数只有 `--tt-stdio`。宿主不接受调用方传入的程序路径，也不接受替换文件名。
 
@@ -48,7 +48,7 @@ TT 宿主只有在进程启动参数中带有显式 `--yy-native-reader` 时才�
 
 反方向发送上表中的类型，算错误方向。`type` 不在上表，算未知类型。
 
-`hello`、`ready`、`subscribe` 不得带额外字段。其余类型必须带齐上表字段，且不得缺少其中任何一项。
+`hello`、`ready`、`subscribe` 不得带额外字段。其余类型必须带齐上表字段，且不得缺少其中任何一项。帧对象、`target`、`rows` 元素和投影对象上，凡未在本文声明的字段都拒绝。
 
 ## 4. 字段
 
@@ -62,11 +62,11 @@ TT 宿主只有在进程启动参数中带有显式 `--yy-native-reader` 时才�
 - `id` 与 `chatId` 是非空字符串。
 - 三者都不携带文件路径、URL 或程序路径。字符串中出现 `/`、`\`，或以盘符、`~` 表示路径，算越界。
 
-`total` 是非负整数，表示该聊天的消息条数。`rows` 是数组，首版只放最近的尾部窗口，长度不超过 50。`total` 小于 `rows` 长度算越界。窗口内每条都已经格式化成静态文本。
+`total` 是非负整数，表示该聊天的消息条数。`rows` 是数组，只放最近的尾部窗口，长度等于 `min(total, 50)`。`total` 为 0 时 `rows` 为 `[]`。长度不符或 `total` 小于 `rows` 长度算越界。窗口内每条都已经格式化成静态文本。
 
 `rows` 的元素为对象 `{index, author, text, role, rich}`：
 
-- `index` 从 0 连续。相邻元素的 `index` 相差 1。
+- `index` 是从 0 计数的整场聊天绝对下标，从 `total - rows.length` 连续到 `total - 1`。相邻元素相差 1。
 - `author` 与 `text` 是字符串，允许空串。
 - `role` 只能是 `user`、`assistant` 或 `system`。
 - `rich` 是布尔值。`true` 表示交互内容留在 TT。`text` 只放静态文本，任何 `rich` 都不传脚本。
@@ -77,9 +77,9 @@ TT 宿主只有在进程启动参数中带有显式 `--yy-native-reader` 时才�
 
 | `reason` | 含义 |
 | --- | --- |
-| `changed` | 当前订阅的目标已变。子先清空旧会话，再发下一次 `subscribe` |
-| `cancelled` | 子已发 `cancel`。父用该 `handle` 与 `epoch` 回 `end` |
-| `closed` | 页面离开会话。父结束当前会话 |
+| `changed` | 当前订阅的目标已变。子清空界面后自动再发 `subscribe` |
+| `cancelled` | 子已主动发 `cancel`。父用该 `handle` 与 `epoch` 回 `end`。子不自动再订阅 |
+| `closed` | 页面离开会话。父结束当前会话。子清空界面后不自动再订阅 |
 
 ## 5. 合法完整帧
 
@@ -106,14 +106,22 @@ TT 宿主只有在进程启动参数中带有显式 `--yy-native-reader` 时才�
 {"v":1,"type":"snapshot","handle":"h-2","epoch":2,"revision":1,"seq":1,"target":{"kind":"group","id":"群组甲","chatId":"群会话甲"},"total":1,"rows":[{"index":0,"author":"丙","text":"一句","role":"system","rich":false}]}
 ```
 
-子取消后，父结束该会话。此处 `end.seq` 取 `1`，与该订阅已经出现的 `snapshot.seq` 相同。这只证明 `end.seq` 必填且为正安全整数，不选定第 7 节里的序号口径。
+`total` 为 0 时 `rows` 为空数组：
+
+```json
+{"v":1,"type":"snapshot","handle":"h-0","epoch":1,"revision":1,"seq":1,"target":{"kind":"character","id":"角色空","chatId":"空会话"},"total":0,"rows":[]}
+```
+
+`total` 为 52 时，`rows` 长度必须为 50，`index` 从 2 连续到 51。元素字段与角色帧相同。
+
+子主动 `cancel` 后，父结束该会话。该订阅已写出的 `snapshot.seq` 为 1，所以 `end.seq` 为 2。此后子不自动再 `subscribe`。
 
 ```json
 {"v":1,"type":"cancel","handle":"h-1","epoch":1}
-{"v":1,"type":"end","handle":"h-1","epoch":1,"seq":1,"reason":"cancelled"}
+{"v":1,"type":"end","handle":"h-1","epoch":1,"seq":2,"reason":"cancelled"}
 ```
 
-`reason` 为 `changed` 或 `closed` 时，其余字段与上面的 `end` 相同。
+`reason` 为 `changed` 或 `closed` 时，`end.seq` 仍是最后一帧已写出 `snapshot.seq` 加 1，其余字段与上面的 `end` 相同。首个 `snapshot` 之前尚无 `handle` 时不发 `end`。
 
 ## 6. 时序、在途与合并
 
@@ -123,35 +131,37 @@ TT 宿主只有在进程启动参数中带有显式 `--yy-native-reader` 时才�
 
 同一时刻只有一帧 `snapshot` 在途。父在收到与该帧一致的 `ack` 之前不写下一帧 `snapshot`。等待期间，同一会话新来的投影合并成一条待发的完整窗口，不按到达次数各写一帧。会话以父已经分配的 `handle` 与 `epoch` 标识。只有实际写出的 `snapshot` 占用 `seq` 与 `revision`。
 
-子在发送新的 `subscribe` 之前清空本地旧会话。当前订阅尚未结束时又发 `subscribe`，按非法帧处理。父写出 `end` 后，该 `handle` 与 `epoch` 不再接收 `ack` 或新的 `snapshot`。`reason` 为 `changed` 时，子清空后再 `subscribe`。`cancelled` 与 `closed` 结束后，子不自动再订阅。
+子在发送新的 `subscribe` 之前清空本地旧会话和界面。当前订阅尚未结束时又发 `subscribe`，按非法帧处理。父写出 `end` 后不再对该 `handle` 写 `snapshot`。已发 `end` 的旧 `handle` 上迟到的 `ack` 与 `cancel` 幂等忽略，不影响新会话。子收到 `end` 或连接关闭后清空界面。只有 `reason` 为 `changed` 时，子自动再 `subscribe`。主动 `cancel` 以及 `closed` 都不自动再订阅。
 
 ## 7. 拒绝、关闭与清空
 
 任一端遇到下列情况，关闭本连接的管道，并清空本连接上的句柄、序号、在途快照和待发合并：
 
 - 未知类型
-- 越界，包括超过 8 MiB、整数超出第 2 节、`rows` 超过 50、`total` 小于 `rows` 长度、`target` 含路径
+- 越界，包括超过 8 MiB、整数超出第 2 节、`rows` 长度不是 `min(total, 50)`、`target` 含路径
 - 错误方向
 - 非法 UTF-8
 - 非完整行：连接在 LF 之前结束，或一帧未写完
-- 缺字段、字段类型不符、`v` 不是 `1`、枚举值不在第 3 与第 4 节
-- `ack` 的 `handle`、`epoch`、`seq` 与在途 `snapshot` 不一致
+- 缺字段、未声明字段、字段类型不符、`v` 不是 `1`、枚举值不在第 3 与第 4 节
+- 当前在途 `snapshot` 的 `ack` 与该帧的 `handle`、`epoch`、`seq` 不一致
 
-不解析半行。清空只作用于本连接的协议状态，不写聊天文件。管道断开与非法帧使用同一关闭结果。断开时如果已经写不出 `end`，双方仍各自清空，不再补帧。
+已发 `end` 的旧 `handle` 上迟到的 `ack` 与 `cancel` 不进入上表，幂等忽略。不解析半行。清空协议状态只作用于本连接，不写聊天文件；子同时清空界面。管道断开与非法帧使用同一关闭结果。断开时如果已经写不出 `end`，双方仍各自清空，不再补帧。首个 `snapshot` 之前尚无 `handle` 时不补发 `end`。
 
 ## 8. 页面上报
 
 页面通过私有 Tauri 命令 `yy_publish_projection({projection})` 把投影交给 Rust。该命令不进入 `window.__TAURITAVERN__.api`。页面不传 `handle`、`epoch`、`revision`、`seq` 或子程序路径。这些元数据由 Rust 分配。
 
-`projection` 为 `null` 表示离开会话，Rust 按 `reason` `closed` 结束当前会话。否则 `projection` 为 `{target, total, rows}`，字段约束与第 4 节相同。Rust 把这一投影写成 `snapshot` 或并入同会话待发窗口。
+`yy_native_reader_enabled()` 为 `false` 时，该命令返回 `false`，不启动进程。启用且投影接收成功时返回 `true`。投影含未声明字段或越界时拒绝，不写帧，命令不返回 `true`。
+
+`projection` 为 `null` 表示离开会话。已经写出过带 `handle` 的 `snapshot` 时，Rust 写 `reason` 为 `closed` 的 `end`，其 `seq` 为最后一帧 `snapshot.seq` 加 1。首个 `snapshot` 之前尚无 `handle` 时不发 `end`。`projection` 非 `null` 时为 `{target, total, rows}`，字段约束与第 4 节相同。Rust 把这一投影写成 `snapshot` 或并入同会话待发窗口。
 
 ## 9. 责任交接
 
 | 线程 | 范围 |
 | --- | --- |
-| Rust #18 | `--yy-native-reader` 开关、同目录固定 `yyTavern --tt-stdio`、stdin/stdout 帧、8 MiB 与第 7 节的拒绝关闭、`handle` / `epoch` / `revision` / `seq`、单笔在途与同会话合并、`yy_publish_projection`、`end` |
-| Go #19 | `--tt-stdio` 下的 `hello`、`subscribe`、`ack`、`cancel`，按 `snapshot` 渲染静态 `text`，收到 `end` 后清空，`changed` 时再 `subscribe`，非法帧或断管时关闭并清空 |
-| JS #20 | 取最近至多 50 条已格式化的静态文本组成 `{target, total, rows}`，设置 `rich`，不把脚本放进 `text`，离开会话时上报 `null`。不分配句柄或序号 |
+| Rust #18 | `yy_native_reader_enabled()`、`--yy-native-reader` 开关、同目录固定 `yyTavern --tt-stdio`、stdin/stdout 帧、8 MiB 与第 7 节的拒绝关闭、未声明字段、`handle` / `epoch` / `revision` / `seq`、`end.seq`、尚无 `handle` 时不发 `end`、旧 `handle` 迟到 `ack` / `cancel` 幂等忽略、单笔在途与同会话合并、`yy_publish_projection` 的布尔返回值 |
+| Go #19 | `--tt-stdio` 下的 `hello`、`subscribe`、`ack`、`cancel`，按绝对 `index` 渲染静态 `text`，收到 `end` 或连接关闭后清空界面，只有 `changed` 自动再 `subscribe`，主动 `cancel` 不自动重订阅 |
+| JS #20 | 按 `min(total, 50)` 取尾部窗口，`index` 用整场绝对下标，组成 `{target, total, rows}`，设置 `rich`，不把脚本放进 `text`，离开会话时上报 `null`。不分配句柄或序号，不添加未声明字段 |
 
 三方都先对照第 5 节的完整帧实现读写。发现帧不互通时改实现或回到本文，不在各自仓库里另定一种帧。Go 不写聊天。JS 不把投影交给公开宿主 API。Rust 不接受外部程序路径。
 
@@ -159,24 +169,24 @@ TT 宿主只有在进程启动参数中带有显式 `--yy-native-reader` 时才�
 
 验收使用合成投影，不读取用户聊天、密钥或脚本。通过条件：
 
-1. 宿主不带 `--yy-native-reader` 时不启动 `yyTavern`。
-2. 带上该参数时，子进程是同目录的 `yyTavern`，参数只有 `--tt-stdio`。传入其他程序路径不会被启动。
+1. 宿主不带 `--yy-native-reader` 时，`yy_native_reader_enabled()` 为 `false`，`yy_publish_projection` 返回 `false`，不启动 `yyTavern`。
+2. 带上该参数时该函数为 `true`。子进程是同目录的 `yyTavern`，参数只有 `--tt-stdio`。传入其他程序路径不会被启动。启用且投影接收成功时命令返回 `true`。
 3. 子写出第 5 节的 `hello`，父回 `ready`，子再写 `subscribe`。父没有投影时不写 `snapshot`。
-4. 页上报角色投影后，父写出的 `snapshot` 含父分配的 `handle`、`epoch`、`revision`、`seq`，以及原样的 `target`、`total`、`rows`。`seq` 从 1 起。子回对应 `ack`。
+4. 页上报角色投影后，父写出的 `snapshot` 含父分配的 `handle`、`epoch`、`revision`、`seq`，以及原样的 `target`、`total`、`rows`。`seq` 从 1 起。`index` 从 `total - rows.length` 连续到 `total - 1`。子回对应 `ack`。
 5. 群聊投影的 `kind` 为 `group`，其余形状与角色帧相同。
-6. `rows` 最多 50 条，`text` 为静态文本。`rich` 为 `true` 的元素里仍然没有脚本。
+6. `rows` 长度等于 `min(total, 50)`，`text` 为静态文本。`total` 为 0 时 `rows` 为 `[]`。`total` 为 52 时长度 50，`index` 从 2 连续到 51。`rich` 为 `true` 的元素里仍然没有脚本。
 7. 上一帧 `ack` 未到时连续两次上报同一会话，父只再写出一帧完整窗口。该帧 `revision` 比上一帧大，`seq` 比上一帧大 1，`epoch` 不变。
-8. 上报 `null` 后父写 `reason` 为 `closed` 的 `end`，子清空本地会话。
-9. 目标变化时父写 `reason` 为 `changed` 的 `end`。子清空后才能再 `subscribe`。
-10. 子写 `cancel` 后父写 `reason` 为 `cancelled` 的 `end`，两侧不再沿用该 `handle`。
-11. 未知类型、越界、错误方向、非法 UTF-8、非完整行、错配的 `ack`，都使该连接关闭并清空协议状态。聊天文件保持不动。
+8. 已有 `handle` 时上报 `null`，父写 `reason` 为 `closed` 的 `end`，`seq` 为最后一帧 `snapshot.seq` 加 1，子清空界面。尚无 `handle` 时不发 `end`。
+9. 目标变化时父写 `reason` 为 `changed` 的 `end`。子清空界面后自动 `subscribe`。
+10. 子写 `cancel` 后父写 `reason` 为 `cancelled` 的 `end`，子不自动再订阅。此后该旧 `handle` 上的 `ack` 与 `cancel` 被幂等忽略，新会话不受影响。
+11. 未知类型、未声明字段、越界、错误方向、非法 UTF-8、非完整行、当前在途 `ack` 错配，都使该连接关闭并清空协议状态和界面。聊天文件保持不动。
 12. 全程没有监听端口，`target` 不含路径。
 
-## 11. 未决
+## 11. 已决
 
-下列各项本决定没有给出唯一读法。三方在 Codex 写入本文之前不各自选取，也不实现依赖该选择的分支。
-
-1. `total` 大于 `rows` 长度时，`index` 从 0 连续与「这是聊天尾部窗口」不能同时按绝对下标成立。第 5 节的示例把 `total` 限制在不超过 50，使窗口下标和从头开始的下标重合。`total` 大于已发送条数时的 `index` 口径未决。
-2. `end.seq` 应等于最后一帧已写出 `snapshot` 的 `seq`，还是该订阅的下一个序号，未决。第 5 节的 `end` 不构成选择。
-3. 对象上出现第 3 节未列出的键时如何处理，未决。未知 `type` 已经拒绝。
-4. 未启动原生子进程时，`yy_publish_projection` 的返回值未决。第 1 节只规定此时不创建子进程。
+1. `index` 是从 0 计数的整场聊天绝对下标。`rows` 长度是 `min(total, 50)`，下标从 `total - rows.length` 连续到 `total - 1`。`total` 为 0 时 `rows` 为 `[]`。
+2. `end.seq` 是最后一帧已写出 `snapshot.seq` 加 1。首个 `snapshot` 之前尚无 `handle` 时不发 `end`。
+3. 已发 `end` 的旧 `handle` 上迟到的 `ack` 与 `cancel` 幂等忽略，不影响新会话。
+4. 所有对象上未声明的字段都拒绝。
+5. `yy_native_reader_enabled()` 返回布尔值。`yy_publish_projection` 未启用时返回 `false` 且不启动进程；启用且接收成功时返回 `true`。
+6. 关闭后清空 UI。主动 `cancel` 不自动重新订阅。只有 `changed` 才自动重新订阅。
