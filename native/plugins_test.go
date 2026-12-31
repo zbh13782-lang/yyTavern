@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -137,4 +138,275 @@ func TestPluginsPage(t *testing.T) {
 	if w.HasText("已请求打开 com.tauritavern.client") {
 		t.Fatal("临时目录触发了打开正式应用")
 	}
+}
+
+func fileBytes(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestHelperScripts(t *testing.T) {
+	root := t.TempDir()
+	longName := strings.Repeat("名", 80) + "SECRET_NAME_TAIL"
+	writePluginFile(t, root, "extensions/Stop/manifest.json", `{"display_name":"示例扩展","version":"1.2.3","js":"index.js"}`)
+	writePluginFile(t, root, "extensions/Stop/index.js", "SECRET_JS_MARKER")
+	writePluginFile(t, root, "settings.json", `{
+		"apiKey":"SECRET_SETTINGS_MARKER",
+		"extension_settings":{
+			"tavern_helper":{
+				"listener":{"url":"https://secret.example/SECRET_URL"},
+				"script":{
+					"popuped":{"presets":["SECRET_POPUP"],"characters":["SECRET_POPUP_CHAR"]},
+					"enabled":{"global":false,"presets":["SECRET_PRESET_NAME"],"characters":["SECRET_CHARACTER_NAME"]},
+					"scripts":[
+						{"name":"可见脚本","enabled":true,"type":"script","id":"SECRET_SCRIPT_ID","info":"http://secret.example/SECRET_INFO","content":"SECRET_SCRIPT_CONTENT","data":{"token":"SECRET_SCRIPT_DATA"},"button":{"buttons":[{"name":"SECRET_BUTTON","visible":true}]},"export_with":{"button":{"SECRET_EXPORT":true}}},
+						{"name":"关闭脚本","enabled":false,"content":"SECRET_SCRIPT_CONTENT_2"},
+						{"name":"缺开关脚本","info":"SECRET_INFO_2"},
+						{"name":"   ","enabled":true},
+						{"enabled":false,"content":"SECRET_NONAME"},
+						{"name":7,"enabled":"SECRET_ENABLED_TEXT","content":"SECRET_BAD_ITEM"},
+						"SECRET_ARRAY_ELEMENT",
+						{"name":"`+longName+`","enabled":true}
+					]
+				}
+			},
+			"disabledExtensions":["third-party/Stop"]
+		}
+	}`)
+	writePluginFile(t, filepath.Dir(root), "_tauritavern/extension-store/acu-shujuku/kv/secret.txt", "SECRET_STORE_MARKER")
+	settingsPath := filepath.Join(root, "settings.json")
+	manifestPath := filepath.Join(root, "extensions/Stop/manifest.json")
+	scriptPath := filepath.Join(root, "extensions/Stop/index.js")
+	storePath := filepath.Join(filepath.Dir(root), "_tauritavern/extension-store/acu-shujuku/kv/secret.txt")
+	before := map[string][]byte{
+		settingsPath: fileBytes(t, settingsPath),
+		manifestPath: fileBytes(t, manifestPath),
+		scriptPath:   fileBytes(t, scriptPath),
+		storePath:    fileBytes(t, storePath),
+	}
+
+	page, err := loadPluginPage(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob := fmt.Sprintf("%+v", page)
+	for _, marker := range []string{
+		"SECRET_SETTINGS_MARKER", "SECRET_URL", "SECRET_POPUP", "SECRET_POPUP_CHAR",
+		"SECRET_PRESET_NAME", "SECRET_CHARACTER_NAME", "SECRET_BUTTON", "SECRET_SCRIPT_CONTENT",
+		"SECRET_SCRIPT_DATA", "SECRET_SCRIPT_ID", "SECRET_INFO", "SECRET_EXPORT",
+		"SECRET_SCRIPT_CONTENT_2", "SECRET_INFO_2", "SECRET_NONAME", "SECRET_ENABLED_TEXT",
+		"SECRET_BAD_ITEM", "SECRET_ARRAY_ELEMENT", "SECRET_NAME_TAIL", "SECRET_JS_MARKER",
+		"SECRET_STORE_MARKER", "https://secret.example",
+	} {
+		if strings.Contains(blob, marker) {
+			t.Fatalf("结果包含 %s\n%s", marker, blob)
+		}
+	}
+	if !page.EnabledKnown || page.EnablementNote != "" || rowByFolder(page, "Stop").Enablement != "已禁用" {
+		t.Fatalf("清单启用 %+v", page)
+	}
+	if strings.Join(page.StorePackages, ",") != "acu-shujuku" {
+		t.Fatal(page.StorePackages)
+	}
+	want := []helperScript{
+		{"可见脚本", "开"},
+		{"关闭脚本", "关"},
+		{"缺开关脚本", "未知"},
+		{"未知", "开"},
+		{"未知", "关"},
+		{"未知", "未知"},
+		{"未知", "未知"},
+		{clip(longName, 80), "开"},
+	}
+	got := page.Scripts
+	if got.Main != "关" || got.Presets != "1 项" || got.Characters != "1 项" || got.ListNote != "" || !got.ListKnown || len(got.Items) != len(want) {
+		t.Fatalf("%+v", got)
+	}
+	for i, item := range want {
+		if got.Items[i] != item || item.Name == "acu-shujuku" {
+			t.Fatalf("条目 %d %+v", i, got.Items[i])
+		}
+	}
+
+	w := ui.NewTester(func() { pluginsPage(root) }, 1160, 820)
+	defer w.Close()
+	waitFor(t, w, "可见脚本")
+	for _, text := range []string{
+		"主开关 关", "预设分组 1 项", "角色分组 1 项", "未执行",
+		"单项 开", "单项 关", "单项 未知", "关闭脚本", "缺开关脚本",
+		"已禁用", "已验证 0", "已安装 1", "已启用 0", "acu-shujuku",
+		"脚本开关、清单禁用和实际执行互相独立。",
+	} {
+		if !w.HasExactText(text) {
+			t.Fatalf("未显示 %q，当前 %v", text, w.Texts())
+		}
+	}
+	for _, marker := range []string{"SECRET_SCRIPT_CONTENT", "SECRET_SCRIPT_ID", "SECRET_URL", "SECRET_PRESET_NAME", "SECRET_BUTTON", "SECRET_NAME_TAIL", "SECRET_JS_MARKER", "已请求打开 com.tauritavern.client"} {
+		if w.HasText(marker) {
+			t.Fatalf("界面出现 %s", marker)
+		}
+	}
+	if err := w.Click("打开原版扩展环境"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, w, "当前数据目录不是已安装 TauriTavern 的 default-user，未打开正式库")
+	for path, wantBytes := range before {
+		if !bytes.Equal(wantBytes, fileBytes(t, path)) {
+			t.Fatalf("文件被改写 %s", path)
+		}
+	}
+}
+
+func TestHelperScriptShapes(t *testing.T) {
+	cases := []struct {
+		name, settings, main, presets, characters, note, enablement string
+		listKnown, enabledKnown                                     bool
+		items                                                       []helperScript
+		markers                                                     []string
+	}{
+		{
+			name: "no extension_settings", settings: `{"apiKey":"SECRET_SETTINGS_MARKER"}`,
+			main: "未知", presets: "未知", characters: "未知",
+			note:       "settings.json 没有 extension_settings，不判断脚本状态",
+			enablement: "settings.json 没有 extension_settings，不判断启用状态",
+			markers:    []string{"SECRET_SETTINGS_MARKER"},
+		},
+		{
+			name: "extension_settings not object", settings: `{"extension_settings":[]}`,
+			main: "未知", presets: "未知", characters: "未知",
+			note:       "extension_settings 不是对象，不判断脚本状态",
+			enablement: "extension_settings 不是对象，不判断启用状态",
+		},
+		{
+			name: "no tavern_helper", settings: `{"extension_settings":{"disabledExtensions":[]}}`,
+			main: "未知", presets: "未知", characters: "未知",
+			note: "没有 tavern_helper.script", enabledKnown: true,
+		},
+		{
+			name: "tavern_helper not object", settings: `{"extension_settings":{"disabledExtensions":[],"tavern_helper":[]}}`,
+			main: "未知", presets: "未知", characters: "未知",
+			note: "tavern_helper 不是对象", enabledKnown: true,
+		},
+		{
+			name: "no script", settings: `{"extension_settings":{"disabledExtensions":[],"tavern_helper":{"render":{"enabled":true}}}}`,
+			main: "未知", presets: "未知", characters: "未知",
+			note: "tavern_helper 没有 script", enabledKnown: true,
+		},
+		{
+			name: "script not object", settings: `{"extension_settings":{"disabledExtensions":[],"tavern_helper":{"script":[]}}}`,
+			main: "未知", presets: "未知", characters: "未知",
+			note: "script 不是对象", enabledKnown: true,
+		},
+		{
+			name: "no scripts array", settings: `{"extension_settings":{"disabledExtensions":[],"tavern_helper":{"script":{"enabled":{"global":true}}}}}`,
+			main: "开", presets: "未知", characters: "未知",
+			note: "没有 scripts", enabledKnown: true,
+		},
+		{
+			name: "bad layers", settings: `{"extension_settings":{"disabledExtensions":[],"tavern_helper":{"script":{"enabled":{"global":"SECRET_GLOBAL","presets":{"a":"SECRET_PRESET"},"characters":["SECRET_CHAR",1]},"scripts":{"name":"SECRET_NOT_ARRAY"}}}}}`,
+			main: "未知", presets: "未知", characters: "未知",
+			note:         "scripts 不是数组",
+			enabledKnown: true,
+			markers:      []string{"SECRET_GLOBAL", "SECRET_PRESET", "SECRET_CHAR", "SECRET_NOT_ARRAY"},
+		},
+		{
+			name: "empty scripts", settings: `{"extension_settings":{"disabledExtensions":[],"tavern_helper":{"script":{"enabled":{"global":true,"presets":[],"characters":[]},"scripts":[]}}}}`,
+			main: "开", presets: "0 项", characters: "0 项",
+			listKnown: true, enabledKnown: true,
+		},
+		{
+			name: "scripts without disable list", settings: `{"extension_settings":{"tavern_helper":{"script":{"enabled":{"global":true,"presets":["SECRET_PRESET_NAME"],"characters":[]},"scripts":[{"name":"仅脚本","enabled":true,"content":"SECRET_SCRIPT_CONTENT"}]}}}}`,
+			main: "开", presets: "1 项", characters: "0 项",
+			enablement: "extension_settings 没有 disabledExtensions，不判断启用状态",
+			listKnown:  true, items: []helperScript{{"仅脚本", "开"}},
+			markers: []string{"SECRET_PRESET_NAME", "SECRET_SCRIPT_CONTENT"},
+		},
+		{
+			name: "bad disable list keeps scripts", settings: `{"extension_settings":{"disabledExtensions":{},"tavern_helper":{"script":{"enabled":{"global":false},"scripts":[{"name":"仍在","enabled":true}]}}}}`,
+			main: "关", presets: "未知", characters: "未知",
+			enablement: "disabledExtensions 不是字符串数组，不判断启用状态",
+			listKnown:  true, items: []helperScript{{"仍在", "开"}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, "settings.json")
+			writePluginFile(t, root, "settings.json", tc.settings)
+			before := fileBytes(t, path)
+			page, err := loadPluginPage(t.Context(), root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if page.EnabledKnown != tc.enabledKnown || page.EnablementNote != tc.enablement {
+				t.Fatalf("启用 known=%v note=%q", page.EnabledKnown, page.EnablementNote)
+			}
+			got := page.Scripts
+			if got.Main != tc.main || got.Presets != tc.presets || got.Characters != tc.characters || got.ListNote != tc.note || got.ListKnown != tc.listKnown {
+				t.Fatalf("%+v", got)
+			}
+			if len(got.Items) != len(tc.items) {
+				t.Fatalf("条目 %+v", got.Items)
+			}
+			for i := range tc.items {
+				if got.Items[i] != tc.items[i] {
+					t.Fatalf("条目 %d %+v", i, got.Items[i])
+				}
+			}
+			blob := fmt.Sprintf("%+v", page)
+			for _, marker := range tc.markers {
+				if strings.Contains(blob, marker) {
+					t.Fatalf("结果包含 %s\n%s", marker, blob)
+				}
+			}
+			if !bytes.Equal(before, fileBytes(t, path)) {
+				t.Fatal("settings.json 被改写")
+			}
+		})
+	}
+
+	t.Run("truncated", func(t *testing.T) {
+		root := t.TempDir()
+		writePluginFile(t, root, "settings.json", `{"extension_settings":{"tavern_helper":{"script":{"enabled":{"global":true},"scripts":[{"name":"SECRET_PARTIAL_SCRIPT","enabled":true}]}},"disabledExtensions":`)
+		page, err := loadPluginPage(t.Context(), root)
+		if err != nil || page.EnabledKnown || len(page.Scripts.Items) != 0 || page.Scripts.Main != "未知" || page.Scripts.ListNote != "settings.json 无法读取 tavern_helper.script，不判断脚本状态" {
+			t.Fatalf("%v %+v", err, page.Scripts)
+		}
+		if strings.Contains(fmt.Sprintf("%+v", page), "SECRET_PARTIAL_SCRIPT") {
+			t.Fatalf("%+v", page)
+		}
+	})
+
+	t.Run("missing file", func(t *testing.T) {
+		page, err := loadPluginPage(t.Context(), t.TempDir())
+		if err != nil || page.EnabledKnown || page.EnablementNote != "未找到 settings.json，不判断启用状态" || page.Scripts.ListNote != "未找到 settings.json，不判断脚本状态" || page.Scripts.Main != "未知" {
+			t.Fatalf("%v %+v", err, page)
+		}
+	})
+
+	t.Run("unknown ui", func(t *testing.T) {
+		root := t.TempDir()
+		writePluginFile(t, root, "extensions/Stop/manifest.json", `{"display_name":"示例扩展","version":"1.2.3"}`)
+		writePluginFile(t, root, "settings.json", `{"extension_settings":{"disabledExtensions":["third-party/Stop"]}}`)
+		path := filepath.Join(root, "settings.json")
+		before := fileBytes(t, path)
+		w := ui.NewTester(func() { pluginsPage(root) }, 1160, 820)
+		defer w.Close()
+		waitFor(t, w, "没有 tavern_helper.script")
+		for _, text := range []string{"主开关 未知", "预设分组 未知", "角色分组 未知", "未执行", "已禁用"} {
+			if !w.HasExactText(text) {
+				t.Fatalf("未显示 %q，当前 %v", text, w.Texts())
+			}
+		}
+		if w.HasExactText("没有脚本条目") {
+			t.Fatal("缺失的脚本列表被显示成空列表")
+		}
+		if !bytes.Equal(before, fileBytes(t, path)) {
+			t.Fatal("settings.json 被改写")
+		}
+	})
 }

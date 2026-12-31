@@ -30,6 +30,18 @@ type pluginPage struct {
 	EnablementNote string
 	Rejected       []string
 	StorePackages  []string
+	Scripts        helperScripts
+}
+
+type helperScripts struct {
+	Main, Presets, Characters string
+	ListKnown                 bool
+	ListNote                  string
+	Items                     []helperScript
+}
+
+type helperScript struct {
+	Name, Item string
 }
 
 type pluginRow struct {
@@ -97,6 +109,7 @@ func showPlugins(page pluginPage) {
 					ui.Text(line).Style(muted, s.MaxLines(2))
 				}
 			}
+			showHelperScripts(page.Scripts)
 			ui.Text("扩展存储包名").Style(title)
 			if len(page.StorePackages) == 0 {
 				ui.Text("无").Style(muted)
@@ -106,6 +119,32 @@ func showPlugins(page pluginPage) {
 			}
 		})
 	})
+}
+
+func showHelperScripts(scripts helperScripts) {
+	ui.Text("酒馆助手脚本").Style(title)
+	ui.Row().Style(s.Gap(8)).Children(func() {
+		ui.Text("主开关 " + scripts.Main)
+		ui.Text("预设分组 " + scripts.Presets)
+		ui.Text("角色分组 " + scripts.Characters)
+		ui.Text("未执行")
+	})
+	ui.Text("脚本开关、清单禁用和实际执行互相独立。").Style(muted)
+	if scripts.ListNote != "" {
+		ui.Text(scripts.ListNote).Style(muted, s.MaxLines(2))
+	}
+	if scripts.ListKnown && len(scripts.Items) == 0 {
+		ui.Text("没有脚本条目").Style(muted)
+	}
+	for _, item := range scripts.Items {
+		ui.Column().Style(s.Gap(4)).Children(func() {
+			ui.Text(item.Name).Style(s.FontWeight(s.Semibold), s.MaxLines(1))
+			ui.Row().Style(s.Gap(8)).Children(func() {
+				ui.Text("单项 " + item.Item)
+				ui.Text("未执行")
+			})
+		})
+	}
 }
 
 func enabledCount(page pluginPage) int {
@@ -123,12 +162,13 @@ func loadPluginPage(ctx context.Context, root string) (pluginPage, error) {
 		return pluginPage{}, err
 	}
 	page := pluginPage{Root: root}
-	disabled, known, note, err := readDisablement(filepath.Join(root, "settings.json"))
+	disabled, known, note, scripts, err := readDisablement(filepath.Join(root, "settings.json"))
 	if err != nil {
 		return pluginPage{}, err
 	}
 	page.EnabledKnown = known
 	page.EnablementNote = note
+	page.Scripts = scripts
 	installed, rejected, err := readInstalled(ctx, filepath.Join(root, "extensions"), disabled, known)
 	if err != nil {
 		return pluginPage{}, err
@@ -377,104 +417,366 @@ func listStorePackages(root string) ([]string, error) {
 	return names, nil
 }
 
-func readDisablement(path string) (map[string]struct{}, bool, string, error) {
+func readDisablement(path string) (map[string]struct{}, bool, string, helperScripts, error) {
 	file, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, false, "未找到 settings.json，不判断启用状态", nil
+		return nil, false, "未找到 settings.json，不判断启用状态", unknownScripts("未找到 settings.json，不判断脚本状态"), nil
 	}
 	if err != nil {
-		return nil, false, "", err
+		return nil, false, "", helperScripts{}, err
 	}
 	defer file.Close()
-	names, known, note := readDisabledExtensions(file)
+	names, known, note, scripts := readDisabledExtensions(file)
 	set := make(map[string]struct{}, len(names))
 	for _, name := range names {
 		set[name] = struct{}{}
 	}
-	return set, known, note, nil
+	return set, known, note, scripts, nil
 }
 
-func readDisabledExtensions(r io.Reader) ([]string, bool, string) {
+func readDisabledExtensions(r io.Reader) ([]string, bool, string, helperScripts) {
 	const bad = "settings.json 无法读取 extension_settings.disabledExtensions，不判断启用状态"
+	unread := unknownScripts("settings.json 无法读取 tavern_helper.script，不判断脚本状态")
 	dec := json.NewDecoder(r)
 	tok, err := dec.Token()
 	if err != nil || tok != json.Delim('{') {
-		return nil, false, bad
+		return nil, false, bad, unread
 	}
 	found := false
 	var names []string
 	known := false
 	note := "settings.json 没有 extension_settings，不判断启用状态"
+	scripts := unknownScripts("settings.json 没有 extension_settings，不判断脚本状态")
 	for dec.More() {
 		key, err := dec.Token()
 		if err != nil {
-			return nil, false, bad
+			return nil, false, bad, unread
 		}
 		name, _ := key.(string)
 		if name != "extension_settings" {
 			if skipJSON(dec) != nil {
-				return nil, false, bad
+				return nil, false, bad, unread
 			}
 			continue
 		}
 		found = true
-		names, known, note, err = readExtensionSettings(dec)
+		names, known, note, scripts, err = readExtensionSettings(dec)
 		if err != nil {
-			return nil, false, bad
+			return nil, false, bad, unread
 		}
 	}
 	end, err := dec.Token()
 	if err != nil || end != json.Delim('}') || dec.More() {
-		return nil, false, bad
+		return nil, false, bad, unread
 	}
 	if !found {
-		return nil, false, "settings.json 没有 extension_settings，不判断启用状态"
+		return nil, false, "settings.json 没有 extension_settings，不判断启用状态", unknownScripts("settings.json 没有 extension_settings，不判断脚本状态")
 	}
-	return names, known, note
+	return names, known, note, scripts
 }
 
-func readExtensionSettings(dec *json.Decoder) ([]string, bool, string, error) {
+func readExtensionSettings(dec *json.Decoder) ([]string, bool, string, helperScripts, error) {
 	const bad = "settings.json 无法读取 extension_settings.disabledExtensions，不判断启用状态"
 	tok, err := dec.Token()
 	if err != nil {
-		return nil, false, bad, err
+		return nil, false, bad, helperScripts{}, err
 	}
 	if tok != json.Delim('{') {
 		if err := skipFromToken(dec, tok); err != nil {
-			return nil, false, bad, err
+			return nil, false, bad, helperScripts{}, err
 		}
-		return nil, false, "extension_settings 不是对象，不判断启用状态", nil
+		return nil, false, "extension_settings 不是对象，不判断启用状态", unknownScripts("extension_settings 不是对象，不判断脚本状态"), nil
 	}
 	found := false
 	var names []string
 	known := false
 	note := "extension_settings 没有 disabledExtensions，不判断启用状态"
+	scripts := unknownScripts("没有 tavern_helper.script")
 	for dec.More() {
 		key, err := dec.Token()
 		if err != nil {
-			return nil, false, bad, err
+			return nil, false, bad, helperScripts{}, err
 		}
 		name, _ := key.(string)
-		if name != "disabledExtensions" {
-			if err := skipJSON(dec); err != nil {
-				return nil, false, bad, err
-			}
-			continue
+		switch name {
+		case "disabledExtensions":
+			found = true
+			names, known, note, err = readDisabledValue(dec)
+		case "tavern_helper":
+			scripts, err = readTavernHelper(dec)
+		default:
+			err = skipJSON(dec)
 		}
-		found = true
-		names, known, note, err = readDisabledValue(dec)
 		if err != nil {
-			return nil, false, bad, err
+			return nil, false, bad, helperScripts{}, err
 		}
 	}
 	end, err := dec.Token()
 	if err != nil || end != json.Delim('}') {
-		return nil, false, bad, err
+		return nil, false, bad, helperScripts{}, err
 	}
 	if !found {
-		return nil, false, "extension_settings 没有 disabledExtensions，不判断启用状态", nil
+		return nil, false, "extension_settings 没有 disabledExtensions，不判断启用状态", scripts, nil
 	}
-	return names, known, note, nil
+	return names, known, note, scripts, nil
+}
+
+func unknownScripts(note string) helperScripts {
+	return helperScripts{Main: "未知", Presets: "未知", Characters: "未知", ListNote: note}
+}
+
+func readTavernHelper(dec *json.Decoder) (helperScripts, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return helperScripts{}, err
+	}
+	if tok != json.Delim('{') {
+		if err := skipFromToken(dec, tok); err != nil {
+			return helperScripts{}, err
+		}
+		return unknownScripts("tavern_helper 不是对象"), nil
+	}
+	out := unknownScripts("tavern_helper 没有 script")
+	found := false
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return helperScripts{}, err
+		}
+		name, _ := key.(string)
+		if name != "script" {
+			if err := skipJSON(dec); err != nil {
+				return helperScripts{}, err
+			}
+			continue
+		}
+		found = true
+		out, err = readHelperScript(dec)
+		if err != nil {
+			return helperScripts{}, err
+		}
+	}
+	end, err := dec.Token()
+	if err != nil || end != json.Delim('}') {
+		return helperScripts{}, err
+	}
+	if !found {
+		return unknownScripts("tavern_helper 没有 script"), nil
+	}
+	return out, nil
+}
+
+func readHelperScript(dec *json.Decoder) (helperScripts, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return helperScripts{}, err
+	}
+	if tok != json.Delim('{') {
+		if err := skipFromToken(dec, tok); err != nil {
+			return helperScripts{}, err
+		}
+		return unknownScripts("script 不是对象"), nil
+	}
+	out := unknownScripts("没有 scripts")
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return helperScripts{}, err
+		}
+		name, _ := key.(string)
+		switch name {
+		case "enabled":
+			out.Main, out.Presets, out.Characters, err = readScriptEnabled(dec)
+		case "scripts":
+			out.Items, out.ListKnown, out.ListNote, err = readScriptItems(dec)
+		default:
+			err = skipJSON(dec)
+		}
+		if err != nil {
+			return helperScripts{}, err
+		}
+	}
+	end, err := dec.Token()
+	if err != nil || end != json.Delim('}') {
+		return helperScripts{}, err
+	}
+	return out, nil
+}
+
+func readScriptEnabled(dec *json.Decoder) (string, string, string, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return "", "", "", err
+	}
+	if tok != json.Delim('{') {
+		if err := skipFromToken(dec, tok); err != nil {
+			return "", "", "", err
+		}
+		return "未知", "未知", "未知", nil
+	}
+	main, presets, characters := "未知", "未知", "未知"
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return "", "", "", err
+		}
+		name, _ := key.(string)
+		switch name {
+		case "global":
+			main, err = readSwitch(dec)
+		case "presets":
+			presets, err = readGroupCount(dec)
+		case "characters":
+			characters, err = readGroupCount(dec)
+		default:
+			err = skipJSON(dec)
+		}
+		if err != nil {
+			return "", "", "", err
+		}
+	}
+	end, err := dec.Token()
+	if err != nil || end != json.Delim('}') {
+		return "", "", "", err
+	}
+	return main, presets, characters, nil
+}
+
+func readSwitch(dec *json.Decoder) (string, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return "", err
+	}
+	value, ok := tok.(bool)
+	if !ok {
+		if err := skipFromToken(dec, tok); err != nil {
+			return "", err
+		}
+		return "未知", nil
+	}
+	if value {
+		return "开", nil
+	}
+	return "关", nil
+}
+
+func readGroupCount(dec *json.Decoder) (string, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return "", err
+	}
+	if tok != json.Delim('[') {
+		if err := skipFromToken(dec, tok); err != nil {
+			return "", err
+		}
+		return "未知", nil
+	}
+	n := 0
+	bad := false
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return "", err
+		}
+		if _, ok := tok.(string); ok {
+			n++
+			continue
+		}
+		bad = true
+		if err := skipFromToken(dec, tok); err != nil {
+			return "", err
+		}
+	}
+	end, err := dec.Token()
+	if err != nil || end != json.Delim(']') {
+		return "", err
+	}
+	if bad {
+		return "未知", nil
+	}
+	return fmt.Sprintf("%d 项", n), nil
+}
+
+func readScriptItems(dec *json.Decoder) ([]helperScript, bool, string, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, false, "", err
+	}
+	if tok != json.Delim('[') {
+		if err := skipFromToken(dec, tok); err != nil {
+			return nil, false, "", err
+		}
+		return nil, false, "scripts 不是数组", nil
+	}
+	var items []helperScript
+	for dec.More() {
+		item, err := readScriptItem(dec)
+		if err != nil {
+			return nil, false, "", err
+		}
+		items = append(items, item)
+	}
+	end, err := dec.Token()
+	if err != nil || end != json.Delim(']') {
+		return nil, false, "", err
+	}
+	return items, true, "", nil
+}
+
+func readScriptItem(dec *json.Decoder) (helperScript, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return helperScript{}, err
+	}
+	if tok != json.Delim('{') {
+		if err := skipFromToken(dec, tok); err != nil {
+			return helperScript{}, err
+		}
+		return helperScript{Name: "未知", Item: "未知"}, nil
+	}
+	row := helperScript{Name: "未知", Item: "未知"}
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return helperScript{}, err
+		}
+		name, _ := key.(string)
+		switch name {
+		case "name":
+			row.Name, err = readScriptName(dec)
+		case "enabled":
+			row.Item, err = readSwitch(dec)
+		default:
+			err = skipJSON(dec)
+		}
+		if err != nil {
+			return helperScript{}, err
+		}
+	}
+	end, err := dec.Token()
+	if err != nil || end != json.Delim('}') {
+		return helperScript{}, err
+	}
+	return row, nil
+}
+
+func readScriptName(dec *json.Decoder) (string, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return "", err
+	}
+	text, ok := tok.(string)
+	if !ok {
+		if err := skipFromToken(dec, tok); err != nil {
+			return "", err
+		}
+		return "未知", nil
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return "未知", nil
+	}
+	return clip(text, 80), nil
 }
 
 func readDisabledValue(dec *json.Decoder) ([]string, bool, string, error) {
