@@ -84,3 +84,13 @@ cd native && GOSUMDB=sum.golang.org gofmt -w navigation.go navigation_test.go &&
 `make -C native app check` 完成。`history` 使用已有 release 构建。`app` 写入 `native/dist/yyTavern.app`。`codesign --verify --deep --strict` 退出码 0。包标识 `local.yytavern.reader`，`Signature=adhoc`，`TeamIdentifier=not set`。同目录 `yy-history` 也是 ad-hoc。随后 `go vet ./...` 无输出，`go test -count=1 ./...` 为 `ok yytavern 1.427s`。
 
 隔离启动使用空临时目录，命令为 `native/dist/yyTavern.app/Contents/MacOS/yyTavern -data` 该目录。3 秒后进程仍在，stderr 为 0 字节。随后结束该进程。未读取正式用户目录。
+
+## 只读子进程
+
+合并提交 `d81642bf`，合入 `80c396b`。祖先 `d8c17621`、`6c811043` 随历史可达。帧以 `1616618` 的 `docs/yyTavern/protocol.md` 为准。相对第一父只增加 `docs/yyTavern/client.md`、`native/live.go`、`native/live_test.go`、`native/live_ui.go`，并修改 `native/main.go`。没有改 `native/surface.go`。
+
+`native/main.go` 在参数只有 `--tt-stdio` 时进入管道订阅，不解析数据目录，不启动 `yy-history`。普通启动仍调用 `navigate(root, helper)`。TT Rust 宿主没有合入：没有 `yy_native_reader_enabled()`，也没有 `yy_publish_projection`。
+
+`cd native && GOSUMDB=sum.golang.org go vet ./...` 无输出。`go test -count=1 ./...` 为 `ok yytavern 1.342s`。
+
+临时隔离二进制在主目录之外编译：`GOCACHE` 放在 `/tmp`，`GOPROXY=off`，`GOSUMDB=sum.golang.org`，`go build -mod=readonly -trimpath`。产物是 Mach-O 64-bit executable arm64。主树执行 `node tests/yy-native-e2e/run.mjs --bin` 该产物，退出码 0。输出为「样例: 合法 13，拒绝 17」「尾窗: total=52 rows=50 index=2..51」「进程: 握手、52 条尾窗、跨聊天 changed、断开退出、非法帧退出」。随后删除该二进制和 `GOCACHE`。没有推送。
