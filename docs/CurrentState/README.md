@@ -5,6 +5,7 @@
 | 模块 | 文档内容 |
 | --- | --- |
 | [第三方扩展](ThirdPartyExtensions.md) | 加载、发现与资源访问 |
+| [应用内助手](InAppAssistant.md) | 独立会话、历史记录与工具权限 |
 | [移动端视口](MobileStyleAdaptation.md) | 原生内容视口、窗口背景与第一方移动端行为 |
 | [消息内嵌运行时](EmbeddedRuntime.md) | iframe 的生命周期与渲染 |
 | [启动流程](StartupOptimization.md) | Shell、Core、Full 阶段 |
@@ -16,6 +17,7 @@
 | [系统 TTS](TTS.md) | Android Web Speech 接入与当前边界 |
 | [同步](Sync.md) | LAN Sync 与 TT-Sync |
 | [文件传输](FileTransfer.md) | 原生选取、交付与暂存 |
+| [自定义端点与导入来源授权](UserEndpointAccess.md) | 原生授权提示、授权记录与导入下载范围 |
 | [数据目录](DataDirectorySelection.md) | 桌面目录选择与迁移 |
 | [原生模型 API](NativeApiFormats.md) | Responses、Claude、Gemini 等格式 |
 | [文本补全](TextCompletion.md) | 自建服务器与云服务的类型、路由、生成与出错呈现 |
