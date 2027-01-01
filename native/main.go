@@ -18,6 +18,7 @@ type runMode int
 const (
 	modeLibrary runMode = iota
 	modeStdio
+	modeStdioV2
 )
 
 func main() {
@@ -31,8 +32,12 @@ func start(args []string, in io.ReadCloser, out io.WriteCloser, errW io.Writer) 
 	if err != nil {
 		return err
 	}
-	if mode == modeStdio {
-		return runStdio(in, out, errW)
+	if mode == modeStdio || mode == modeStdioV2 {
+		version := 1
+		if mode == modeStdioV2 {
+			version = 2
+		}
+		return runStdio(in, out, errW, version)
 	}
 	return runLibrary(root)
 }
@@ -41,18 +46,22 @@ func parseArgs(args []string) (runMode, string, error) {
 	fs := flag.NewFlagSet("yytavern", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	stdio := fs.Bool("tt-stdio", false, "只读管道订阅当前会话")
+	stdioV2 := fs.Bool("tt-stdio-v2", false, "可写管道订阅当前会话")
 	data := fs.String("data", "", "TauriTavern 用户目录")
 	if err := fs.Parse(args); err != nil {
 		return 0, "", err
 	}
-	if fs.NArg() != 0 {
+	if fs.NArg() != 0 || (*stdio && *stdioV2) {
 		return 0, "", fmt.Errorf("未知参数")
 	}
-	if *stdio {
+	if *stdio || *stdioV2 {
 		if *data != "" {
 			return 0, "", fmt.Errorf("未知参数")
 		}
-		return modeStdio, "", nil
+		if *stdio {
+			return modeStdio, "", nil
+		}
+		return modeStdioV2, "", nil
 	}
 	root, err := dataRoot(*data)
 	if err != nil {
@@ -73,11 +82,11 @@ func dataRoot(flagValue string) (string, error) {
 }
 
 // runStdio 在读取用户目录和启动 yy-history 之前返回。管道是唯一输入。
-func runStdio(in io.ReadCloser, out io.WriteCloser, errW io.Writer) error {
+func runStdio(in io.ReadCloser, out io.WriteCloser, errW io.Writer, version int) error {
 	mygo.App.WhenReady(func() {
 		mygo.NewWindow(mygo.WindowOptions{
 			Title: "yyTavern", Width: 1160, Height: 820, MinWidth: 860, MinHeight: 560,
-			Content: ui.View(func() { livePage(in, out, errW) }),
+			Content: ui.View(func() { livePage(in, out, errW, version) }),
 		})
 	})
 	return mygo.App.Run()
