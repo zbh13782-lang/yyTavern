@@ -8,7 +8,7 @@ import {
     isChatInputSlashCommand,
     watchProvidedSendAcceptance,
 } from '../../../../scripts/tauri/generation/normal-send-input.js';
-import { openCurrentExtensionsDrawer, requireCurrentChat } from './native-reader.js';
+import { isExtensionsDrawerOpen, openExtensionsDrawerAndWait, requireCurrentChat } from './native-reader.js';
 
 const OPEN_KEYS = ['actionId', 'action', 'target'];
 const SEND_KEYS = ['actionId', 'action', 'target', 'text'];
@@ -24,6 +24,10 @@ function exactKeys(value, keys) {
 
 function isGeneration(value) {
     return Number.isSafeInteger(value) && value > 0;
+}
+
+function targetKey(target) {
+    return `${target.kind}\u0000${target.id}\u0000${target.chatId}`;
 }
 
 function discarded(actionId) {
@@ -70,18 +74,19 @@ function failure(actionId, error) {
     if (code === 'missing-opener') {
         return rejected(actionId, 'unavailable');
     }
-    throw error;
+    return rejected(actionId, 'unavailable');
 }
 
 /**
  * Page consumer for the three v2 actions. generate and stopGeneration are injected
- * after APP_READY; this module does not import script.js or call yy_v2_bind.
+ * after APP_READY; this module does not import script.js.
  * @param {{
  *   readSession?: () => Promise<unknown>,
- *   present?: () => Promise<unknown>|unknown,
+ *   present?: (actionId: string) => Promise<unknown>|unknown,
  *   generate?: (type: string, options: object) => Promise<unknown>|unknown,
  *   stopGeneration?: (owner: ProvidedGeneration) => string,
  *   document?: Document,
+ *   openTimeoutMs?: number,
  * }} deps
  */
 export function createYyV2ActionRunner({
@@ -90,10 +95,12 @@ export function createYyV2ActionRunner({
     generate,
     stopGeneration,
     document,
+    openTimeoutMs = 2000,
 } = {}) {
     const completed = new Map();
     const inflight = new Set();
     const acceptedGenerations = new Map();
+    const latestAcceptedByTarget = new Map();
     let nextGeneration = 1;
     let sending = false;
 
@@ -134,26 +141,47 @@ export function createYyV2ActionRunner({
     }
 
     async function executeOpen(action, actionId) {
-        const drawerOptions = { readSession, document };
         try {
-            await openCurrentExtensionsDrawer(action.target, { ...drawerOptions, open: false });
+            await requireCurrentChat(action.target, { readSession });
         } catch (error) {
             return failure(actionId, error);
         }
         if (typeof present !== 'function') {
             return rejected(actionId, 'unavailable');
         }
+        let presented;
         try {
-            await present();
+            presented = await present(actionId);
+        } catch {
+            return rejected(actionId, 'unavailable');
+        }
+        if (presented !== true) {
+            return rejected(actionId, 'unavailable');
+        }
+        try {
+            await requireCurrentChat(action.target, { readSession });
+        } catch (error) {
+            return failure(actionId, error);
+        }
+
+        let outcome;
+        try {
+            outcome = await openExtensionsDrawerAndWait({
+                document,
+                timeoutMs: openTimeoutMs,
+            });
         } catch {
             return rejected(actionId, 'unavailable');
         }
         try {
-            await openCurrentExtensionsDrawer(action.target, drawerOptions);
+            await requireCurrentChat(action.target, { readSession });
         } catch (error) {
             return failure(actionId, error);
         }
-        return { actionId, status: 'accepted' };
+        if (outcome === 'open' || isExtensionsDrawerOpen(document)) {
+            return { actionId, status: 'accepted' };
+        }
+        return rejected(actionId, 'unavailable');
     }
 
     async function executeSend(action, actionId) {
@@ -177,7 +205,14 @@ export function createYyV2ActionRunner({
                     const generation = allocateGeneration();
                     const owner = new ProvidedGeneration();
                     watchProvidedSendAcceptance(provided, () => {
+                        const key = targetKey(chat.target);
+                        for (const [existingGeneration, entry] of acceptedGenerations) {
+                            if (existingGeneration < generation && targetKey(entry.target) === key) {
+                                acceptedGenerations.delete(existingGeneration);
+                            }
+                        }
                         acceptedGenerations.set(generation, { owner, target: chat.target, stopped: false });
+                        latestAcceptedByTarget.set(key, generation);
                         gate.settle({ actionId, status: 'accepted', generation });
                     });
                     await generate('normal', { [NORMAL_SEND_INPUT]: provided, [GENERATION_OWNER]: owner });
@@ -207,23 +242,36 @@ export function createYyV2ActionRunner({
         const generation = action.generation;
         try {
             return await requireCurrentChat(action.target, { readSession }, ({ target }) => {
-                const entry = acceptedGenerations.get(generation);
-                if (target.kind === 'group' || !entry) {
+                if (target.kind === 'group') {
                     return rejected(actionId, 'unavailable', generation);
                 }
-                if (entry.target.id !== target.id || entry.target.chatId !== target.chatId) {
-                    return rejected(actionId, 'identity', generation);
+                const key = targetKey(target);
+                const latest = latestAcceptedByTarget.get(key);
+                if (latest !== undefined && generation < latest) {
+                    return rejected(actionId, 'generation', generation);
                 }
-                if (!entry.stopped) {
-                    if (typeof stopGeneration !== 'function') {
-                        return rejected(actionId, 'unavailable', generation);
-                    }
-                    const status = stopGeneration(entry.owner);
-                    if (status !== 'accepted') {
-                        return rejected(actionId, status === 'generation' ? status : 'unavailable', generation);
-                    }
-                    entry.stopped = true;
+                if (latest !== generation) {
+                    return rejected(actionId, 'unavailable', generation);
                 }
+                const entry = acceptedGenerations.get(generation);
+                if (!entry || targetKey(entry.target) !== key) {
+                    return rejected(actionId, 'unavailable', generation);
+                }
+                if (entry.stopped) {
+                    return { actionId, status: 'accepted', generation };
+                }
+                if (typeof stopGeneration !== 'function') {
+                    return rejected(actionId, 'unavailable', generation);
+                }
+                const availability = entry.owner.availability();
+                if (availability !== 'accepted') {
+                    return rejected(actionId, availability === 'generation' ? 'generation' : 'unavailable', generation);
+                }
+                const status = stopGeneration(entry.owner);
+                if (status !== 'accepted') {
+                    return rejected(actionId, status === 'generation' ? 'generation' : 'unavailable', generation);
+                }
+                entry.stopped = true;
                 return { actionId, status: 'accepted', generation };
             });
         } catch (error) {

@@ -21,7 +21,7 @@ import { createYyV2ActionRunner } from '/src/tauri/main/services/yy-live/actions
 import { withGeneration } from '/src/scripts/tauri/generation/normal-send-input.js';
 import { getTopLevelDrawerPanel, isTopLevelDrawerOpen, setTopLevelDrawerOpen } from '/src/scripts/drawers.js';
 
-const harness = { ready: false, clicks: 0, reads: 0, opened: 0, presents: 0, clicksAtPresent: null, generates: 0, fileReads: 0, switchOnPresent: false };
+const harness = { ready: false, clicks: 0, reads: 0, opened: 0, presents: 0, clicksAtPresent: null, generates: 0, fileReads: 0, switchOnPresent: false, delayOpenMs: 0, switchOnOpen: false };
 let state = {
     selectedGroup: null,
     groups: [],
@@ -37,8 +37,24 @@ document.addEventListener('click', (event) => {
     const toggle = drawer?.querySelector('.drawer-toggle');
     const panel = getTopLevelDrawerPanel(toggle);
     if (!panel || isTopLevelDrawerOpen(panel) || drawer.classList.contains('resizing')) return;
-    setTopLevelDrawerOpen(panel, true);
-    harness.opened += 1;
+    const finishOpen = () => {
+        if (harness.switchOnOpen) {
+            state = {
+                selectedGroup: null,
+                groups: [],
+                thisChid: 0,
+                characters: [{ avatar: '角色乙.png', chat: '会话乙' }],
+                chat: [],
+            };
+        }
+        setTopLevelDrawerOpen(panel, true);
+        harness.opened += 1;
+    };
+    if (harness.delayOpenMs > 0) {
+        setTimeout(finishOpen, harness.delayOpenMs);
+        return;
+    }
+    finishOpen();
 }, true);
 const runner = createYyV2ActionRunner({
     readSession: async () => {
@@ -57,6 +73,7 @@ const runner = createYyV2ActionRunner({
                 chat: [],
             };
         }
+        return true;
     },
     generate: async (type, options) => {
         harness.generates += 1;
@@ -216,5 +233,41 @@ test('send does not read the file input or clear the textarea', async () => {
     } finally {
         await page.close();
         await rm(directory, { recursive: true, force: true });
+    }
+});
+
+
+test('openExtensions waits for an asynchronous drawer open and rejects a target change during the wait', async () => {
+    const { page } = await openPage();
+    try {
+        await page.evaluate(() => {
+            window.harness.delayOpenMs = 30;
+        });
+        const opened = await page.evaluate(async (target) => {
+            const receipt = await window.run({ actionId: 'open-delay', action: 'openExtensions', target });
+            return { receipt, harness: { ...window.harness } };
+        }, characterTarget);
+        assert.deepEqual(opened.receipt, { actionId: 'open-delay', status: 'accepted' });
+        assert.equal(opened.harness.clicks, 1);
+        assert.equal(opened.harness.opened, 1);
+        assert.equal(await panelClass(page), 'drawer-content openDrawer');
+    } finally {
+        await page.close();
+    }
+
+    const movedPage = await openPage();
+    try {
+        await movedPage.page.evaluate(() => {
+            window.harness.delayOpenMs = 30;
+            window.harness.switchOnOpen = true;
+        });
+        const moved = await movedPage.page.evaluate(async (target) => {
+            const receipt = await window.run({ actionId: 'open-moved', action: 'openExtensions', target });
+            return { receipt, harness: { ...window.harness } };
+        }, characterTarget);
+        assert.deepEqual(moved.receipt, { actionId: 'open-moved', status: 'rejected', reason: 'identity' });
+        assert.equal(moved.harness.clicks, 1);
+    } finally {
+        await movedPage.page.close();
     }
 });

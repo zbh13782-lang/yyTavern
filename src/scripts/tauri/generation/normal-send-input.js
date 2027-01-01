@@ -254,12 +254,20 @@ export class ProvidedGeneration {
         }
     }
 
-    stop() {
+    availability() {
         if (!this.calls || !this.controller || this.controller.signal.aborted) {
             return 'unavailable';
         }
         if (currentOwner !== this) {
             return 'generation';
+        }
+        return 'accepted';
+    }
+
+    stop() {
+        const status = this.availability();
+        if (status !== 'accepted') {
+            return status;
         }
         this.controller.abort('Clicked stop button');
         this.stream?.onStopStreaming();

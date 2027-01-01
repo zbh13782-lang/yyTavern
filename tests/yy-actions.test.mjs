@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createYyV2ActionRunner } from '../src/tauri/main/services/yy-live/actions.js';
 import { startYyNativeReader } from '../src/tauri/main/services/yy-live/native-reader.js';
+import { startYyV2Page } from '../src/tauri/main/services/yy-live/v2-page.js';
 import {
     ChatChangedBeforeSendError,
     createProvidedNormalSend,
@@ -67,7 +68,7 @@ function runnerFor(readSession, generate, extras = {}) {
     return createYyV2ActionRunner({
         readSession,
         generate,
-        present: async () => {},
+        present: async () => true,
         stopGeneration: owner => owner.stop(),
         ...extras,
     });
@@ -79,6 +80,54 @@ function trackedGenerate(run) {
         owner?.attachController(controller);
         return await run({ type, options, owner, controller });
     });
+}
+
+function fakeDrawer({ open = false, resizing = false, onClick = () => {}, autoOpen = true } = {}) {
+    let isOpen = open;
+    const listeners = new Set();
+    const panel = {
+        classList: {
+            contains(name) {
+                if (name === 'openDrawer') return isOpen;
+                if (name === 'closedDrawer') return !isOpen;
+                if (name === 'resizing') return resizing;
+                return false;
+            },
+        },
+        addEventListener(type, listener) {
+            if (type === 'tt-drawer-state-change') listeners.add(listener);
+        },
+        removeEventListener(type, listener) {
+            if (type === 'tt-drawer-state-change') listeners.delete(listener);
+        },
+    };
+    const opener = {
+        click() {
+            onClick();
+            if (!autoOpen) {
+                return;
+            }
+            isOpen = true;
+            for (const listener of listeners) listener();
+        },
+    };
+    const drawer = { classList: { contains: name => name === 'resizing' && resizing } };
+    const document = {
+        querySelector(selector) {
+            return selector === '.drawer-opener[data-target="extensions-settings-button"]' ? opener : null;
+        },
+        getElementById(id) {
+            if (id === 'rm_extensions_block') return panel;
+            if (id === 'extensions-settings-button') return drawer;
+            return null;
+        },
+    };
+    return {
+        document,
+        setOpen(value) { isOpen = value; },
+        isOpen: () => isOpen,
+        notify() { for (const listener of listeners) listener(); },
+    };
 }
 
 test('v1 reader does not bind v2 actions', async () => {
@@ -360,17 +409,14 @@ test('group send and stop are unavailable after the target matches', async () =>
     let generates = 0;
     let stops = 0;
     const clicks = [];
+    const drawer = fakeDrawer({ onClick: () => clicks.push('click') });
     const runner = runnerFor(async () => groupState(), () => {
         generates += 1;
     }, {
         stopGeneration() {
             stops += 1;
         },
-        document: {
-            querySelector() {
-                return { click() { clicks.push('click'); } };
-            },
-        },
+        document: drawer.document,
     });
     const opened = await runner.run({ actionId: 'open', action: 'openExtensions', target: groupTarget });
     const sent = await runner.run(sendAction('send', '群消息', groupTarget));
@@ -389,6 +435,7 @@ test('openExtensions clicks only after present, and a changed session stays clos
     let state = characterState();
     const clicks = [];
     let presents = 0;
+    const drawer = fakeDrawer({ onClick: () => clicks.push(presents) });
     const runner = createYyV2ActionRunner({
         readSession: async () => state,
         present: async () => {
@@ -396,14 +443,11 @@ test('openExtensions clicks only after present, and a changed session stays clos
             if (presents === 2) {
                 state = characterState('角色乙.png', '会话乙');
             }
+            return true;
         },
         generate() {},
         stopGeneration() {},
-        document: {
-            querySelector() {
-                return { click() { clicks.push(presents); } };
-            },
-        },
+        document: drawer.document,
     });
     const opened = await runner.run({ actionId: 'open-1', action: 'openExtensions', target: characterTarget });
     const moved = await runner.run({ actionId: 'open-2', action: 'openExtensions', target: characterTarget });
@@ -412,17 +456,15 @@ test('openExtensions clicks only after present, and a changed session stays clos
         present: async () => {
             throw new Error('present failed');
         },
-        document: {
-            querySelector() {
-                throw new Error('clicked');
-            },
-        },
+        document: fakeDrawer().document,
     });
     const hidden = await broken.run({ actionId: 'open-3', action: 'openExtensions', target: characterTarget });
+    const missingDrawer = fakeDrawer();
+    missingDrawer.document.querySelector = () => null;
     const missing = createYyV2ActionRunner({
         readSession: async () => characterState(),
-        present: async () => {},
-        document: { querySelector() { return null; } },
+        present: async () => true,
+        document: missingDrawer.document,
     });
     const absent = await missing.run({ actionId: 'open-4', action: 'openExtensions', target: characterTarget });
     assert.deepEqual(opened, { actionId: 'open-1', status: 'accepted' });
@@ -430,4 +472,182 @@ test('openExtensions clicks only after present, and a changed session stays clos
     assert.deepEqual(moved, { actionId: 'open-2', status: 'rejected', reason: 'identity' });
     assert.deepEqual(hidden, { actionId: 'open-3', status: 'rejected', reason: 'unavailable' });
     assert.deepEqual(absent, { actionId: 'open-4', status: 'rejected', reason: 'unavailable' });
+});
+
+
+test('openExtensions waits for the drawer terminal state and reports present failures', async () => {
+    let clicks = 0;
+    const alreadyOpen = fakeDrawer({ open: true, onClick: () => { clicks += 1; } });
+    const runnerOpen = runnerFor(async () => characterState(), () => {}, { document: alreadyOpen.document });
+    const opened = await runnerOpen.run({ actionId: 'open-open', action: 'openExtensions', target: characterTarget });
+    assert.deepEqual(opened, { actionId: 'open-open', status: 'accepted' });
+    assert.equal(clicks, 0);
+
+    const noPresent = fakeDrawer({ onClick: () => { clicks += 1; } });
+    const runnerNoPresent = runnerFor(async () => characterState(), () => {}, {
+        present: async () => false,
+        document: noPresent.document,
+    });
+    const rejectedPresent = await runnerNoPresent.run({ actionId: 'open-false', action: 'openExtensions', target: characterTarget });
+    assert.deepEqual(rejectedPresent, { actionId: 'open-false', status: 'rejected', reason: 'unavailable' });
+    assert.equal(clicks, 0);
+
+    const resizing = fakeDrawer({ resizing: true, onClick: () => { clicks += 1; } });
+    const runnerResizing = runnerFor(async () => characterState(), () => {}, { document: resizing.document });
+    const rejectedResizing = await runnerResizing.run({ actionId: 'open-resizing', action: 'openExtensions', target: characterTarget });
+    assert.deepEqual(rejectedResizing, { actionId: 'open-resizing', status: 'rejected', reason: 'unavailable' });
+    assert.equal(clicks, 0);
+
+    const delayed = fakeDrawer({ autoOpen: false });
+    const runnerDelayed = runnerFor(async () => characterState(), () => {}, {
+        document: delayed.document,
+        openTimeoutMs: 1000,
+    });
+    const pending = runnerDelayed.run({ actionId: 'open-delayed', action: 'openExtensions', target: characterTarget });
+    await flushGeneration();
+    delayed.setOpen(true);
+    delayed.notify();
+    assert.deepEqual(await pending, { actionId: 'open-delayed', status: 'accepted' });
+
+    const stuck = fakeDrawer({ autoOpen: false });
+    const runnerStuck = runnerFor(async () => characterState(), () => {}, {
+        document: stuck.document,
+        openTimeoutMs: 5,
+    });
+    const timedOut = await runnerStuck.run({ actionId: 'open-timeout', action: 'openExtensions', target: characterTarget });
+    assert.deepEqual(timedOut, { actionId: 'open-timeout', status: 'rejected', reason: 'unavailable' });
+
+    let state = characterState();
+    const movedDrawer = fakeDrawer({ onClick: () => { state = characterState('角色乙.png', '会话乙'); } });
+    const runnerMoved = runnerFor(async () => state, () => {}, { document: movedDrawer.document });
+    const moved = await runnerMoved.run({ actionId: 'open-moved', action: 'openExtensions', target: characterTarget });
+    assert.deepEqual(moved, { actionId: 'open-moved', status: 'rejected', reason: 'identity' });
+});
+
+test('stop priority rejects an old generation after a newer acceptance and skips ended owners', async () => {
+    let attempt = 0;
+    const releaseFirst = deferred();
+    const releaseSecond = deferred();
+    const stops = [];
+    const runner = runnerFor(async () => characterState(), trackedGenerate(async ({ type, options }) => {
+        attempt += 1;
+        acceptSend(type, options);
+        if (attempt === 1) {
+            await releaseFirst.promise;
+        } else if (attempt === 2) {
+            await releaseSecond.promise;
+        }
+    }), {
+        stopGeneration(owner) {
+            stops.push(owner);
+            return owner.stop();
+        },
+    });
+    const first = await runner.run(sendAction('s1', '第一句'));
+    const stoppedFirst = await runner.run(stopAction('t1', first.generation));
+    assert.deepEqual(stoppedFirst, { actionId: 't1', status: 'accepted', generation: 1 });
+    assert.equal(stops.length, 1);
+    releaseFirst.resolve();
+    await flushGeneration();
+
+    const second = await runner.run(sendAction('s2', '第二句'));
+    const oldStopped = await runner.run(stopAction('t2', first.generation));
+    assert.deepEqual(oldStopped, { actionId: 't2', status: 'rejected', reason: 'generation', generation: 1 });
+    assert.equal(stops.length, 1);
+    const stoppedSecond = await runner.run(stopAction('t3', second.generation));
+    assert.deepEqual(stoppedSecond, { actionId: 't3', status: 'accepted', generation: 2 });
+    assert.equal(stops.length, 2);
+    releaseSecond.resolve();
+    await flushGeneration();
+
+    let endedStopCalls = 0;
+    const endedRunner = runnerFor(async () => characterState(), trackedGenerate(async ({ type, options }) => {
+        acceptSend(type, options);
+    }), {
+        stopGeneration() {
+            endedStopCalls += 1;
+            return 'accepted';
+        },
+    });
+    const ended = await endedRunner.run(sendAction('ended', '已经结束'));
+    await flushGeneration();
+    const endedStop = await endedRunner.run(stopAction('t-ended', ended.generation));
+    assert.deepEqual(endedStop, { actionId: 't-ended', status: 'rejected', reason: 'unavailable', generation: ended.generation });
+    assert.equal(endedStopCalls, 0);
+});
+
+test('v2 page binds once and reports results only after a successful bind', async () => {
+    const calls = [];
+    const errors = [];
+    const previousError = console.error;
+    console.error = (...args) => errors.push(args);
+    const eventSource = { on() {}, removeListener() {} };
+    try {
+        let deliver = null;
+        const disabled = await startYyV2Page({
+            platform: 'macos',
+            eventSource,
+            invoke: async (command, args) => {
+                calls.push({ command, args });
+                return false;
+            },
+            channelFactory: (onmessage) => {
+                deliver = onmessage;
+                return { channel: 'disabled' };
+            },
+            loadScript: async () => {
+                throw new Error('must not load script before a successful bind');
+            },
+            readSession: async () => characterState(),
+        });
+        assert.equal(disabled, false);
+        assert.deepEqual(calls.map(call => call.command), ['yy_v2_bind']);
+        assert.deepEqual(calls[0].args, { toPage: { channel: 'disabled' } });
+        assert.equal(errors.length, 0);
+        assert.equal(typeof deliver, 'function');
+
+        calls.length = 0;
+        let loaded = 0;
+        const drawer = fakeDrawer();
+        const bound = await startYyV2Page({
+            platform: 'macos',
+            eventSource,
+            invoke: async (command, args) => {
+                calls.push({ command, args });
+                if (command === 'yy_v2_bind' || command === 'yy_v2_present' || command === 'yy_publish_projection') {
+                    return true;
+                }
+                return undefined;
+            },
+            channelFactory: (onmessage) => {
+                deliver = onmessage;
+                return { channel: 'bound' };
+            },
+            loadScript: async () => {
+                loaded += 1;
+                return { Generate: async () => {}, stopGeneration: () => false };
+            },
+            readSession: async () => characterState(),
+            document: drawer.document,
+        });
+        assert.equal(bound, true);
+        assert.equal(loaded, 1);
+        assert.equal(calls[0].command, 'yy_v2_bind');
+        assert.deepEqual(calls[0].args, { toPage: { channel: 'bound' } });
+        assert.equal(calls[1].command, 'yy_publish_projection');
+        assert.deepEqual(calls[1].args.projection.target, characterTarget);
+
+        deliver({ actionId: 'a-1', action: 'openExtensions', target: characterTarget });
+        await flushGeneration();
+        const present = calls.find(call => call.command === 'yy_v2_present');
+        assert.deepEqual(present.args, { actionId: 'a-1' });
+        const result = calls.find(call => call.command === 'yy_v2_result');
+        assert.deepEqual(result.args, { result: { actionId: 'a-1', status: 'accepted' } });
+        assert.equal(errors.length, 0);
+
+        const linux = await startYyV2Page({ platform: 'linux', invoke: async () => true, eventSource });
+        assert.equal(linux, false);
+    } finally {
+        console.error = previousError;
+    }
 });

@@ -1,4 +1,5 @@
 import { event_types } from '../../../../scripts/events.js';
+import { isTopLevelDrawerOpen } from '../../../../scripts/drawers.js';
 
 const TAIL = 50;
 const RICH_TEXT_PLACEHOLDER = '交互内容留在 TT';
@@ -132,25 +133,11 @@ function buildProjection(session) {
     return { target: session.target, total, rows };
 }
 
-export async function startYyNativeReader({
-    platform,
+export function createYyProjectionPublisher({
     invoke,
     eventSource,
     readSession = readLiveSession,
 }) {
-    if (platform !== 'macos') {
-        return false;
-    }
-    let enabled = false;
-    try {
-        enabled = await invoke('yy_native_reader_enabled');
-    } catch {
-        return false;
-    }
-    if (enabled !== true) {
-        return false;
-    }
-
     let stopped = false;
     let ticket = 0;
     let inFlight = false;
@@ -216,15 +203,41 @@ export async function startYyNativeReader({
         await enqueue(buildProjection(sessionFromState(state)));
     }
 
-    for (const event of PROJECTION_EVENTS) {
-        const listener = () => {
-            void refresh();
-        };
-        eventSource.on(event, listener);
-        listeners.push([event, listener]);
+    async function start() {
+        for (const event of PROJECTION_EVENTS) {
+            const listener = () => {
+                void refresh();
+            };
+            eventSource.on(event, listener);
+            listeners.push([event, listener]);
+        }
+        await refresh();
     }
 
-    await refresh();
+    return { start, stop, refresh };
+}
+
+export async function startYyNativeReader({
+    platform,
+    invoke,
+    eventSource,
+    readSession = readLiveSession,
+}) {
+    if (platform !== 'macos') {
+        return false;
+    }
+    let enabled = false;
+    try {
+        enabled = await invoke('yy_native_reader_enabled');
+    } catch {
+        return false;
+    }
+    if (enabled !== true) {
+        return false;
+    }
+
+    const publisher = createYyProjectionPublisher({ invoke, eventSource, readSession });
+    await publisher.start();
     return true;
 }
 
@@ -301,4 +314,76 @@ export async function openCurrentExtensionsDrawer(target, {
         throw chatFailure('找不到扩展抽屉开关', 'missing-opener');
     }
     opener.click();
+}
+
+
+const EXTENSIONS_DRAWER_ID = 'extensions-settings-button';
+const EXTENSIONS_PANEL_ID = 'rm_extensions_block';
+const DRAWER_STATE_CHANGE = 'tt-drawer-state-change';
+
+export function isExtensionsDrawerOpen(document = globalThis.document) {
+    const panel = document?.getElementById?.(EXTENSIONS_PANEL_ID) ?? null;
+    return Boolean(panel && isTopLevelDrawerOpen(panel)
+        && panel.classList.contains('openDrawer')
+        && !panel.classList.contains('closedDrawer'));
+}
+
+export async function openExtensionsDrawerAndWait({
+    document = globalThis.document,
+    timeoutMs = 2000,
+} = {}) {
+    const panel = document?.getElementById?.(EXTENSIONS_PANEL_ID) ?? null;
+    if (!panel) {
+        throw chatFailure('找不到扩展抽屉面板', 'missing-opener');
+    }
+    if (isExtensionsDrawerOpen(document)) {
+        return 'open';
+    }
+    const opener = typeof document?.querySelector === 'function'
+        ? document.querySelector(EXTENSIONS_OPENER)
+        : null;
+    if (!opener || typeof opener.click !== 'function') {
+        throw chatFailure('找不到扩展抽屉开关', 'missing-opener');
+    }
+    const drawer = document.getElementById(EXTENSIONS_DRAWER_ID) ?? null;
+    if (drawer?.classList?.contains('resizing') || panel.classList.contains('resizing')) {
+        throw chatFailure('扩展抽屉正在调整', 'resizing');
+    }
+
+    let settled = false;
+    let finish;
+    const wait = new Promise((resolve) => {
+        finish = resolve;
+    });
+    const settle = (outcome) => {
+        if (settled) {
+            return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        panel.removeEventListener(DRAWER_STATE_CHANGE, onChange);
+        observer?.disconnect();
+        finish(outcome);
+    };
+    const onChange = () => {
+        if (isExtensionsDrawerOpen(document)) {
+            settle('open');
+        }
+    };
+    const observer = typeof MutationObserver === 'function'
+        ? new MutationObserver(onChange)
+        : null;
+    observer?.observe(panel, { attributes: true, attributeFilter: ['class'] });
+    panel.addEventListener(DRAWER_STATE_CHANGE, onChange);
+    const timer = setTimeout(() => settle('timeout'), timeoutMs);
+
+    try {
+        opener.click();
+    } catch {
+        settle('error');
+    }
+    if (isExtensionsDrawerOpen(document)) {
+        settle('open');
+    }
+    return await wait;
 }
