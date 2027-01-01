@@ -10,8 +10,11 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use serde_json::Value;
+
 use crate::model::{MAX_LINE, Projection, ReaderError};
 use crate::session::Session;
+use crate::PageSink;
 
 const WAKE_TIMEOUT: Duration = Duration::from_millis(500);
 pub(crate) const ACK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -40,6 +43,11 @@ struct Progress {
 
 enum Control {
     Publish(Option<Projection>, Sender<Result<(), ReaderError>>),
+    Leave(Sender<()>),
+    V2Bind(PageSink, Sender<bool>),
+    V2CheckPresent(String, Sender<bool>),
+    V2ConfirmPresent(String, Sender<bool>),
+    V2Result(Value, Sender<bool>),
     Shutdown,
 }
 
@@ -53,33 +61,52 @@ pub(crate) fn sibling_program(current_exe: &Path) -> Result<PathBuf, ReaderError
     Ok(parent.join("yyTavern"))
 }
 
+#[cfg(test)]
 pub(crate) fn stdio_command(program: &Path) -> Command {
+    stdio_command_version(program, 1)
+}
+
+pub(crate) fn stdio_command_version(program: &Path, version: u64) -> Command {
     let mut command = Command::new(program);
-    command.arg("--tt-stdio");
+    command.arg(if version == 2 {
+        "--tt-stdio-v2"
+    } else {
+        "--tt-stdio"
+    });
     command
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn spawn_sibling() -> Result<Supervisor, ReaderError> {
+pub(crate) fn spawn_sibling_version(version: u64) -> Result<Supervisor, ReaderError> {
     let current_exe = std::env::current_exe().map_err(|_| ReaderError::Spawn)?;
     let program = sibling_program(&current_exe)?;
-    let mut command = stdio_command(&program);
+    let mut command = stdio_command_version(&program, version);
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
     let child = command.spawn().map_err(|_| ReaderError::Spawn)?;
-    start_with_child(child, ACK_TIMEOUT)
+    start_with_child(child, version, ACK_TIMEOUT)
 }
 
-fn start_with_child(child: Child, ack_timeout: Duration) -> Result<Supervisor, ReaderError> {
+#[cfg(target_os = "macos")]
+pub(crate) fn spawn_sibling() -> Result<Supervisor, ReaderError> {
+    spawn_sibling_version(1)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn spawn_sibling_v2() -> Result<Supervisor, ReaderError> {
+    spawn_sibling_version(2)
+}
+
+fn start_with_child(child: Child, version: u64, ack_timeout: Duration) -> Result<Supervisor, ReaderError> {
     let mut reap = Reap(Some(child));
     let child = reap.0.as_mut().ok_or(ReaderError::Spawn)?;
     let stdout = child.stdout.take().ok_or(ReaderError::Spawn)?;
     let stdin = child.stdin.take().ok_or(ReaderError::Spawn)?;
     let inbound = unsafe { File::from_raw_fd(stdout.into_raw_fd()) };
     let outbound = unsafe { File::from_raw_fd(stdin.into_raw_fd()) };
-    start(Some(inbound), outbound, reap.0.take(), ack_timeout)
+    start(Some(inbound), outbound, reap.0.take(), version, ack_timeout)
 }
 
 #[cfg(test)]
@@ -95,7 +122,7 @@ pub(crate) fn supervise_program(
         .stderr(Stdio::null());
     let child = command.spawn().map_err(|_| ReaderError::Spawn)?;
     let pid = child.id();
-    let supervisor = start_with_child(child, ACK_TIMEOUT)?;
+    let supervisor = start_with_child(child, 1, ACK_TIMEOUT)?;
     Ok((supervisor, pid))
 }
 
@@ -110,14 +137,15 @@ pub(crate) fn reap_slot(slot: &Mutex<Option<Child>>) {
 }
 
 #[cfg(test)]
-pub(crate) fn start_attached_timeout(
+pub(crate) fn start_attached_version(
     inbound: impl IntoRawFd,
     outbound: impl IntoRawFd,
+    version: u64,
     ack_timeout: Duration,
 ) -> Result<Supervisor, ReaderError> {
     let inbound = unsafe { File::from_raw_fd(inbound.into_raw_fd()) };
     let outbound = unsafe { File::from_raw_fd(outbound.into_raw_fd()) };
-    start(Some(inbound), outbound, None, ack_timeout)
+    start(Some(inbound), outbound, None, version, ack_timeout)
 }
 
 struct Reap(Option<Child>);
@@ -150,6 +178,7 @@ fn start(
     inbound: Option<File>,
     outbound: File,
     child: Option<Child>,
+    version: u64,
     ack_timeout: Duration,
 ) -> Result<Supervisor, ReaderError> {
     let mut guard = Reap(child);
@@ -181,7 +210,7 @@ fn start(
         out_buf: Vec::new(),
         wake: wake_read,
         line: Vec::new(),
-        session: Session::new(),
+        session: Session::new(version),
         shared: Arc::clone(&shared),
         child: Arc::clone(&slot),
         dead: false,
@@ -214,6 +243,51 @@ impl Supervisor {
         let (sender, receiver) = mpsc::channel();
         self.enqueue(Control::Publish(projection, sender))?;
         receiver.recv().unwrap_or(Err(ReaderError::Closed))
+    }
+
+    pub(crate) fn leave(&self) {
+        let (sender, receiver) = mpsc::channel();
+        if self.enqueue(Control::Leave(sender)).is_ok() {
+            let _ = receiver.recv_timeout(WAKE_TIMEOUT);
+        }
+    }
+
+    pub(crate) fn v2_bind(&self, sink: PageSink) -> bool {
+        let (sender, receiver) = mpsc::channel();
+        if self.enqueue(Control::V2Bind(sink, sender)).is_err() {
+            return false;
+        }
+        receiver.recv_timeout(WAKE_TIMEOUT).unwrap_or(false)
+    }
+
+    pub(crate) fn v2_check_present(&self, action_id: String) -> bool {
+        let (sender, receiver) = mpsc::channel();
+        if self
+            .enqueue(Control::V2CheckPresent(action_id, sender))
+            .is_err()
+        {
+            return false;
+        }
+        receiver.recv_timeout(WAKE_TIMEOUT).unwrap_or(false)
+    }
+
+    pub(crate) fn v2_confirm_present(&self, action_id: String) -> bool {
+        let (sender, receiver) = mpsc::channel();
+        if self
+            .enqueue(Control::V2ConfirmPresent(action_id, sender))
+            .is_err()
+        {
+            return false;
+        }
+        receiver.recv_timeout(WAKE_TIMEOUT).unwrap_or(false)
+    }
+
+    pub(crate) fn v2_result(&self, result: Value) -> bool {
+        let (sender, receiver) = mpsc::channel();
+        if self.enqueue(Control::V2Result(result, sender)).is_err() {
+            return false;
+        }
+        receiver.recv_timeout(WAKE_TIMEOUT).unwrap_or(false)
     }
 
     pub(crate) fn wait_acked(&self, count: u64, timeout: Duration) -> Result<(), ReaderError> {
@@ -340,14 +414,40 @@ impl Io {
         };
         for control in batch {
             if self.stop {
-                if let Control::Publish(_, reply) = control {
-                    let _ = reply.send(Err(ReaderError::Closed));
+                match control {
+                    Control::Publish(_, reply) => {
+                        let _ = reply.send(Err(ReaderError::Closed));
+                    }
+                    Control::Leave(reply) => {
+                        let _ = reply.send(());
+                    }
+                    Control::V2Bind(_, reply)
+                    | Control::V2CheckPresent(_, reply)
+                    | Control::V2ConfirmPresent(_, reply)
+                    | Control::V2Result(_, reply) => {
+                        let _ = reply.send(false);
+                    }
+                    Control::Shutdown => {}
                 }
                 continue;
             }
             match control {
                 Control::Shutdown => self.shutdown_child(),
                 Control::Publish(projection, reply) => self.publish(projection, reply),
+                Control::Leave(reply) => self.leave(reply),
+                Control::V2Bind(sink, reply) => {
+                    let ok = !self.dead && self.session.v2_bind(sink);
+                    let _ = reply.send(ok);
+                }
+                Control::V2CheckPresent(action_id, reply) => {
+                    let ok = !self.dead && self.session.v2_check_present(&action_id);
+                    let _ = reply.send(ok);
+                }
+                Control::V2ConfirmPresent(action_id, reply) => {
+                    let ok = !self.dead && self.session.v2_confirm_present(&action_id);
+                    let _ = reply.send(ok);
+                }
+                Control::V2Result(result, reply) => self.v2_result(result, reply),
             }
         }
         self.stop
@@ -379,6 +479,45 @@ impl Io {
             }
         }
         self.after_session();
+    }
+
+    fn leave(&mut self, reply: Sender<()>) {
+        if self.dead {
+            let _ = reply.send(());
+            return;
+        }
+        let effect = self.session.leave();
+        for frame in effect.frames {
+            self.out_buf.extend(frame);
+        }
+        let broken = self.flush().is_err();
+        if let Some(reason) = effect.close {
+            self.fail(reason);
+        } else if broken {
+            self.fail("io");
+        }
+        self.after_session();
+        let _ = reply.send(());
+    }
+
+    fn v2_result(&mut self, result: Value, reply: Sender<bool>) {
+        if self.dead {
+            let _ = reply.send(false);
+            return;
+        }
+        let effect = self.session.v2_page_result(result);
+        let wrote = !effect.frames.is_empty();
+        for frame in effect.frames {
+            self.out_buf.extend(frame);
+        }
+        let broken = self.flush().is_err();
+        if let Some(reason) = effect.close {
+            self.fail(reason);
+        } else if broken {
+            self.fail("io");
+        }
+        self.after_session();
+        let _ = reply.send(wrote && !self.dead);
     }
 
     fn shutdown_child(&mut self) {

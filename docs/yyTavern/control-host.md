@@ -1,62 +1,57 @@
 # 受限实验 v2 的 Rust 父端
 
-日期：2027-01-01。帧以 `70539b0` 的 `docs/yyTavern/protocol-v2.md` 为准。扩展面板的执行约束以 `6c22aaf` 的 `docs/yyTavern/extension-runtime.md` 为准：动作留在标签 `main` 的 WebView，不加载聊天，不切回旧会话。v1 仍以 `docs/yyTavern/host.md` 和 `protocol.md` 为准。本文不改这两份协议。
+日期：2027-01-01。帧、动作前提与结果字段以 `8fb09117` 的 `docs/yyTavern/protocol-v2.md` 为准。发送标识按已确认决定：`send` 的 `clientRequestId` 从 `req-1` 起使用单调十进制编号，宿主保存高水位与最近 64 条完成记录，淘汰后同号重试拒绝为 `unavailable`，不得重复执行。v1 仍以 `docs/yyTavern/host.md` 和 `protocol.md` 为准。
 
-本树从 `893cabd` 拉出，分支 `yy/control-host`。`yy/host` 不再提交。JS 归 #5，Go 子进程归 #19。这里只改 Rust 父端、宿主命令和本文件。
+本树分支 `yy/control-host`。只改 Rust 父端、宿主内部命令和本文件；JS 与 Go 子进程由其他线程接。
 
 ## 一条管道
 
-v1 与 v2 共用 `yy-native-reader` 里的同一条状态机、同一处 `Child` 槽和同一条 `yy_publish_projection`。版本在父进程启动子进程时确定，不在连接上协商，也不另做一套回收。
+v1 与 v2 共用 `yy-native-reader` 的状态机、`Child` 槽和 `yy_publish_projection`。版本在父进程启动子进程时确定，不在连接上协商。
 
 | 宿主参数 | 子进程参数 | 帧的 `v` |
 | --- | --- | --- |
 | 无 | 不启动 |  |
-| 只有 `--yy-native-reader` | 同目录 `yyTavern --tt-stdio` | 1。`ready` 仍只有 `v` 与 `type` |
-| 只有 `--yy-native-reader-v2` | 同目录 `yyTavern --tt-stdio-v2` | 2。`ready` 另有固定的 `capabilities` |
+| 只有 `--yy-native-reader` | 同目录 `yyTavern --tt-stdio` | 1。`ready` 只有 `v` 与 `type` |
+| 只有 `--yy-native-reader-v2` | 同目录 `yyTavern --tt-stdio-v2` | 2。`ready` 另有固定 `capabilities` |
 | 两个参数都有 | 不启动 |  |
 
-参数必须整段相等。`--yy-native-reader=1` 与 `--yy-native-reader-v2=1` 都不算。非 macOS 上两个启动函数都返回不支持，不创建进程。
+参数必须整段相等，`--yy-native-reader=1` 与 `--yy-native-reader-v2=1` 不算。非 macOS 上两个启动函数都返回不支持，不创建进程。两个宿主参数同时出现时 `yy_native_reader_enabled()` 为 `true`，`yy_publish_projection` 返回错误，两个子进程都不创建。只开 v2 时 `yy_native_reader_enabled()` 为 `false`，`yy_publish_projection` 在 v2 下可用。
 
-`yy_native_reader_enabled()` 仍只表示 v1 参数出现过，不表示子进程存活，也不表示 v2。只开 v2 时它返回 `false`。`yy_publish_projection` 在 v2 子进程已经选定后仍接受投影，写出的 `snapshot`、`end`、`ack` 规则与 v1 相同，帧里的 `v` 为 2。未选定任一版本时返回 `false`，不启动进程。选定了但进程没起来或连接已关闭时返回错误，不返回 `true`。
+## v2 握手与订阅
 
-两个宿主参数同时出现时按 v1 启动失败处理：`yy_native_reader_enabled()` 为 `true`，发布返回错误，两个子进程都不创建。
+`hello` 与 `subscribe` 只有 `v` 与 `type`。父端 `ready` 在 `v=2` 时只多出 `capabilities`，数组逐项等于 `["openExtensions","send","stop"]`。此后复用 v1 的 `snapshot`、`ack`、`cancel`、`end`、`seq`、`revision` 与超时规则；v2 快照的 `v` 为 2。
 
-## 父端对动作做的事
+v2 动作只在订阅已写出快照、无在途快照、`ack` 已核销且帧内 `handle`、`epoch`、`revision` 与已回执快照一致时进入页面。动作帧不带 `target`，宿主用已回执快照上的 `target`。已 `end` 句柄上的动作与回执静默丢弃，不写 `result`。动作身份失败写 `rejected` / `identity`，连接保持。未知类型、未声明字段、错误 `v`、越界或错误方向关闭连接。
 
-v2 在与 v1 相同的 `hello`、`ready`、`subscribe`、`snapshot`、`ack`、`cancel`、`end` 之后，才接受 `openExtensions`、`send`、`stop`。`ready.capabilities` 固定为 `["openExtensions","send","stop"]`，顺序不另算。
+## 内部命令与单向通道
 
-父端只在同时满足这些条件时把动作交给页面：当前订阅已经写出快照，没有在途快照，最新 `ack` 已经核销，帧里的 `handle`、`epoch`、`revision` 等于这一已回执快照。`revision` 取快照上的修订，不是 `seq`。动作帧不带 `target`。所有者与 `chatId` 用已回执快照上的 `target`。
+页面在 `APP_READY` 后调用一次 `yy_v2_bind({ toPage })`。`toPage` 是唯一通道，只能由宿主向页面发送动作载荷；页面不向宿主回传通道消息。
 
-身份不符时写 `result`，`reason` 为 `identity`，不执行，不关闭连接。未知类型、未声明字段、错误方向、越界、`v` 与这条连接不符，仍关闭连接，不补 `end`。v1 连接上出现这三个动作名，按未知类型关闭。
+- `yy_v2_bind`：只接受标签 `main` 的 WebView。v2 子进程未运行、调用者非 `main`、同一连接已绑定过时返回 `false`，不替换通道。
+- `yy_v2_present({ actionId })`：只接受标签 `main`。核对 `actionId` 属于在途 `openExtensions`，且该动作三元组仍等于当前已回执快照，然后调用既有 `present_main_window`；呈现与再次确认都成功才返回 `true` 并记录该动作已呈现。
+- `yy_v2_result({ result })`：只接受标签 `main`。按 `actionId` 查找在途动作，校验精确字段、状态、原因与代次，核销一次并写回管道。失效、未知、重复或旧绑定回执忽略；能归属到有效在途动作的异常回执（含缺少 `status`）结束为 `rejected` / `unavailable`。
 
-下列 `send` 在进入通道之前就写 `result`，帧和日志都不含 `text`：
+页面重载在 `PageLoadEvent::Started` 触发离开：父端写出 `changed`，使当前绑定失效，并清掉在途动作与停止记录。旧绑定上的迟到回执不得归到新绑定；同一连接绑定丢失后再次 `yy_v2_bind` 返回 `false`，恢复需要重新启动。
 
-- trim 之后以 `/` 开头：`command`
-- trim 之后为空：`unavailable`
-- 已回执目标是群：`unavailable`
+宿主到页面的载荷只含协议键：`openExtensions` 为 `actionId`、`action`、`target`；`send` 另含 `text`；`stop` 另含 `generation`。`actionId` 由宿主按 `a-1` 起单调分配，不复用。日志与结果帧不记录 `text`、`author`、`id`、`chatId`。
 
-`stop` 在群目标上为 `unavailable`。群目标上的 `openExtensions` 仍可以进入页面复核。
+## 动作规则
 
-`clientRequestId` 长度为 1 至 64，字符只含 `A-Za-z0-9_-`。同一条连接里同一个号码只执行一次。已有结果时把该结果再写一帧，仍不含 `text`。第一次还在执行时，不写第二笔结果，也不把第二次当作重试。被拒绝的号码不能再次发送。
+- `send`：`clientRequestId` 必须符合协议字符集，并按 `req-<正整数>` 解析。首见号码更新高水位，结果记录保留最近 64 条；完成记录在相同活动 `handle` 与 `epoch` 上重放原结果（包括拒绝结果），在其他会话复用同号拒绝为 `duplicate`；低于或等于高水位且已不在最近记录中的号码拒绝为 `unavailable`。在途同号静默等待，另一号码在前一笔未完成时立即拒绝为 `unavailable`，不替换原动作。trim 后为空、以 `/` 开头或群目标在进入页面前直接拒绝，原因分别为 `unavailable`、`command`、`unavailable`。页面接受回执必须带正安全整数 `generation`；信息写入 `message_sent` 后才由页面回传 `accepted`。
+- `openExtensions`：同一时刻只允许一笔在途动作，重复到达拒绝为 `unavailable`。只有页面调用过成功的 `yy_v2_present` 后，`accepted` 回执才写为 `accepted`；未呈现即回 `accepted` 结束为 `rejected` / `unavailable`。
+- `stop`：先做结构、已结束句柄、活动 `handle`/`epoch`、已回执快照与群目标检查。存在更新的已接受 `generation` 时，旧代次一律拒绝为 `generation`；当前最后一代同号已成功停止时直接重放 `accepted`（不受后续 `revision` 推进影响），同代次在途重复静默等待；其余新停止要求 `revision` 等于已回执快照，页面只对当前最后一代调用一次停止，回执代次须与请求一致。订阅结束、连接关闭或接受更新一代发送时释放停止记录。
 
-`stop` 的 `generation` 必须是这一已回执三元组上已经 `accepted` 的那次发送。从未发出为 `unavailable`。代次不符为 `generation`。同一代次已经停止过时再写 `accepted`，不再把停止交给页面。`generation` 由页面在进入 `Generate` 时分配，父端只在页面回执 `message_sent` 之后写入 `accepted`。
+## 生命周期与验收
 
-日志可以有 `type`、`clientRequestId`、`handle`、`epoch`、`revision`、`generation`、`status`、`reason`。不记录 `text`、`author`、`id`、`chatId`。
+进程 `Exit` 仍走 `shutdown`：已有句柄时尝试写 `closed`，关闭管道并回收子进程。主窗口开始加载时结束订阅并失效 v2 绑定。连接关闭或退出会清空在途动作与绑定。
 
-## 通道
+`yy-native-reader` 测试使用合成管道与通道接收端，不启动 `yyTavern`，不读用户目录，不发模型请求。覆盖 v1 回归、v2 能力表、三元组校验、发送去重与最近 64 条淘汰、停止幂等与代次优先级、`openExtensions` 呈现前置、单次绑定与重载后旧回执丢弃。
 
-`yy_v2_bind` 只接受标签 `main` 的 WebView 交来的一对 Tauri `Channel`：宿主到页面，页面到宿主。参数没有动作名、正文、路径、脚本或选择器。v2 子进程未运行、调用者不是 `main`、或这条连接已经绑定过时，返回 `false`。第二次绑定不换通道。
+命令：
 
-宿主到页面的载荷带宿主分配的 `actionId`。页面回执只带 `actionId`、`status`、`reason`，以及 `send` 被接受时的 `generation`。对不上在途 `actionId` 的回执忽略。回执不含 `text`。
+```bash
+RUSTUP_TOOLCHAIN=nightly-2026-11-08 CARGO_BUILD_JOBS=4 CARGO_TARGET_DIR=/Users/bohao/Desktop/yyTavern/src-tauri/target cargo test --offline --manifest-path src-tauri/Cargo.toml -p yy-native-reader
+RUSTUP_TOOLCHAIN=nightly-2026-11-08 CARGO_BUILD_JOBS=4 CARGO_TARGET_DIR=/Users/bohao/Desktop/yyTavern/src-tauri/target cargo check --offline --manifest-path src-tauri/Cargo.toml -p tauritavern --lib
+```
 
-`present_main_window` 仍是现有函数。它只出现在 `openExtensions` 的路径上，并且只在第一次页面复核通过之后调用。插件公共 API、`window.__TAURITAVERN__.api` 和 v1 命令名单不增加动作入口。
-
-页面侧的所有者复核、`createProvidedNormalSend`、`Generate('normal')`、`doDrawerOpenClick`、`stopGeneration` 由 #5 接。`--tt-stdio-v2` 的子进程由 #19 接。父端测试只用合成管道，不启动 `yyTavern`，不读用户目录，不发模型请求。
-
-## 未决
-
-请 Codex 决策。两处协议没有给出父端可执行的消息，当前代码不补字段。
-
-1. `openExtensions` 要先由页面复核当前聊天，通过后父进程才调用 `present_main_window`，窗口显示后页面再复核一次，通过才打开抽屉。页面回执的 `status` 只有 `accepted` 和 `rejected`，没有“第一次复核已通过、请显示窗口”的取值。在这一个中间结果定下来之前，父端不调用 `present_main_window`，也不把 `openExtensions` 写成已经打开。
-
-2. 一个 `send` 还没有页面回执时，另一个 `clientRequestId` 到达。协议只写了同一个号码：已有结果则重写该结果，仍在执行则不写第二笔。没有写不同号码是拒绝、忽略，还是可以并行。`stop` 把这一已回执三元组上已经 `accepted` 的发送当作一次。在这一定下来之前，父端只实现同号规则，不给另一个号码写 `result`，也不把它送进页面。
+未完成项：页面侧 JS、Go 子进程的 `--tt-stdio-v2` 与窗口实际呈现不在本分支；真实 Tauri 命令调用、WebView 重载与 `present_main_window` 未做实机验证。

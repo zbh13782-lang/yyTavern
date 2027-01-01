@@ -1,7 +1,10 @@
 use std::ffi::OsStr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
+
+pub type PageSink = Arc<dyn Fn(Value) -> bool + Send + Sync>;
 
 #[cfg(all(unix, any(target_os = "macos", test)))]
 mod drive;
@@ -14,6 +17,10 @@ mod drive {
     use std::time::Duration;
 
     use crate::model::{Projection, ReaderError};
+
+    use serde_json::Value;
+
+    use crate::PageSink;
 
     pub(crate) struct Supervisor;
 
@@ -28,6 +35,24 @@ mod drive {
             _timeout: Duration,
         ) -> Result<(), ReaderError> {
             Err(ReaderError::Unsupported)
+        }
+
+        pub(crate) fn leave(&self) {}
+
+        pub(crate) fn v2_bind(&self, _sink: PageSink) -> bool {
+            false
+        }
+
+        pub(crate) fn v2_check_present(&self, _action_id: String) -> bool {
+            false
+        }
+
+        pub(crate) fn v2_confirm_present(&self, _action_id: String) -> bool {
+            false
+        }
+
+        pub(crate) fn v2_result(&self, _result: Value) -> bool {
+            false
         }
 
         pub(crate) fn shutdown(&self) {}
@@ -48,8 +73,18 @@ where
         .any(|arg| arg.as_ref() == OsStr::new("--yy-native-reader"))
 }
 
+pub fn v2_flag_enabled<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    args.into_iter()
+        .any(|arg| arg.as_ref() == OsStr::new("--yy-native-reader-v2"))
+}
+
 pub struct NativeReader {
     enabled: bool,
+    version: Option<u64>,
     inner: Option<drive::Supervisor>,
 }
 
@@ -57,6 +92,7 @@ impl NativeReader {
     pub fn off() -> Self {
         Self {
             enabled: false,
+            version: None,
             inner: None,
         }
     }
@@ -64,6 +100,15 @@ impl NativeReader {
     pub fn failed() -> Self {
         Self {
             enabled: true,
+            version: Some(1),
+            inner: None,
+        }
+    }
+
+    pub fn failed_v2() -> Self {
+        Self {
+            enabled: false,
+            version: Some(2),
             inner: None,
         }
     }
@@ -74,6 +119,23 @@ impl NativeReader {
             let inner = drive::spawn_sibling()?;
             Ok(Self {
                 enabled: true,
+                version: Some(1),
+                inner: Some(inner),
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Err(ReaderError::Unsupported)
+        }
+    }
+
+    pub fn spawn_sibling_v2() -> Result<Self, ReaderError> {
+        #[cfg(target_os = "macos")]
+        {
+            let inner = drive::spawn_sibling_v2()?;
+            Ok(Self {
+                enabled: false,
+                version: Some(2),
                 inner: Some(inner),
             })
         }
@@ -88,7 +150,7 @@ impl NativeReader {
     }
 
     pub fn publish(&self, projection: Option<Value>) -> Result<bool, ReaderError> {
-        if !self.enabled {
+        if self.version.is_none() {
             return Ok(false);
         }
         let projection = match projection {
@@ -103,8 +165,8 @@ impl NativeReader {
     }
 
     pub fn leave(&self) {
-        if self.inner.is_some() {
-            let _ = self.publish(None);
+        if let Some(inner) = &self.inner {
+            inner.leave();
         }
     }
 
@@ -112,6 +174,46 @@ impl NativeReader {
         if let Some(inner) = &self.inner {
             inner.shutdown();
         }
+    }
+
+    pub fn v2_bind(&self, sink: PageSink) -> bool {
+        if self.version != Some(2) {
+            return false;
+        }
+        let Some(inner) = &self.inner else {
+            return false;
+        };
+        inner.v2_bind(sink)
+    }
+
+    pub fn v2_check_present(&self, action_id: &str) -> bool {
+        if self.version != Some(2) {
+            return false;
+        }
+        let Some(inner) = &self.inner else {
+            return false;
+        };
+        inner.v2_check_present(action_id.to_owned())
+    }
+
+    pub fn v2_confirm_present(&self, action_id: &str) -> bool {
+        if self.version != Some(2) {
+            return false;
+        }
+        let Some(inner) = &self.inner else {
+            return false;
+        };
+        inner.v2_confirm_present(action_id.to_owned())
+    }
+
+    pub fn v2_result(&self, result: Value) -> bool {
+        if self.version != Some(2) {
+            return false;
+        }
+        let Some(inner) = &self.inner else {
+            return false;
+        };
+        inner.v2_result(result)
     }
 
     pub(crate) fn wait_for_acks(&self, count: u64, timeout: Duration) -> Result<(), ReaderError> {
@@ -166,9 +268,21 @@ fn attach_with_timeout(
     outbound: impl std::os::fd::IntoRawFd,
     ack_timeout: Duration,
 ) -> NativeReader {
-    let inner = drive::start_attached_timeout(inbound, outbound, ack_timeout).expect("pipe thread");
+    attach_with_timeout_version(inbound, outbound, 1, ack_timeout)
+}
+
+#[cfg(all(test, unix))]
+fn attach_with_timeout_version(
+    inbound: impl std::os::fd::IntoRawFd,
+    outbound: impl std::os::fd::IntoRawFd,
+    version: u64,
+    ack_timeout: Duration,
+) -> NativeReader {
+    let inner =
+        drive::start_attached_version(inbound, outbound, version, ack_timeout).expect("pipe thread");
     NativeReader {
-        enabled: true,
+        enabled: version == 1,
+        version: Some(version),
         inner: Some(inner),
     }
 }

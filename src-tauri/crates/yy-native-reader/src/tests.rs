@@ -5,6 +5,8 @@ use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 #[cfg(unix)]
+use std::sync::Arc;
+#[cfg(unix)]
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -852,4 +854,290 @@ fn second_reap_does_not_signal_a_later_process() {
     let second_pid = second.0.as_ref().unwrap().id();
     crate::drive::reap_slot(&slot);
     assert!(process_probe(second_pid).is_ok());
+}
+
+#[cfg(unix)]
+fn pair_v2() -> (NativeReader, Peer, mpsc::Receiver<Value>) {
+    let (parent_read, child_write) = std::io::pipe().unwrap();
+    let (child_read, parent_write) = std::io::pipe().unwrap();
+    let reader = crate::attach_with_timeout_version(
+        parent_read,
+        parent_write,
+        2,
+        crate::drive::ACK_TIMEOUT,
+    );
+    let (tx, rx) = mpsc::channel();
+    assert!(reader.v2_bind(Arc::new(move |payload| tx.send(payload).is_ok())));
+    (
+        reader,
+        Peer {
+            to_parent: Some(child_write),
+            from_parent: child_read,
+            pending: Vec::new(),
+        },
+        rx,
+    )
+}
+
+#[cfg(unix)]
+fn ack_v2(peer: &mut Peer, frame: &Value) {
+    peer.send(
+        &json!({
+            "v": 2,
+            "type": "ack",
+            "handle": frame["handle"],
+            "epoch": frame["epoch"],
+            "seq": frame["seq"]
+        })
+        .to_string(),
+    );
+}
+
+#[cfg(unix)]
+fn handshake_v2(reader: &NativeReader, peer: &mut Peer) -> Value {
+    peer.send(r#"{"v":2,"type":"hello"}"#);
+    let ready = peer.frame();
+    assert_eq!(ready["v"], 2);
+    assert_eq!(ready["type"], "ready");
+    assert_eq!(ready["capabilities"], json!(["openExtensions", "send", "stop"]));
+    peer.send(r#"{"v":2,"type":"subscribe"}"#);
+    assert!(reader.publish(Some(character("初始"))).unwrap());
+    let snapshot = peer.frame();
+    assert_eq!(snapshot["v"], 2);
+    assert_eq!(snapshot["seq"], 1);
+    assert_eq!(snapshot["revision"], 1);
+    ack_v2(peer, &snapshot);
+    snapshot
+}
+
+#[cfg(unix)]
+#[test]
+fn v2_flag_and_capabilities() {
+    assert!(crate::v2_flag_enabled(["--yy-native-reader-v2"]));
+    assert!(!crate::v2_flag_enabled(["--yy-native-reader"]));
+    assert!(!crate::v2_flag_enabled(["--yy-native-reader-v2=1"]));
+    let (reader, mut peer, _rx) = pair_v2();
+    peer.send(r#"{"v":2,"type":"hello"}"#);
+    let ready = peer.frame();
+    assert_eq!(ready["capabilities"], json!(["openExtensions", "send", "stop"]));
+    peer.send(r#"{"v":2,"type":"subscribe"}"#);
+    assert!(reader.publish(Some(character("快照"))).unwrap());
+    let snapshot = peer.frame();
+    assert_eq!(snapshot["v"], 2);
+    assert_eq!(snapshot["type"], "snapshot");
+    ack_v2(&mut peer, &snapshot);
+}
+
+#[cfg(unix)]
+#[test]
+fn v2_send_actions_dedup_replay_and_precheck() {
+    let (reader, mut peer, rx) = pair_v2();
+    handshake_v2(&reader, &mut peer);
+    peer.send(r#"{"v":2,"type":"send","handle":"h-1","epoch":1,"revision":1,"clientRequestId":"req-1","text":"合成一句"}"#);
+    let action = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(action["action"], "send");
+    assert_eq!(action["actionId"], "a-1");
+    assert_eq!(action["target"]["chatId"], "聊天一");
+    assert_eq!(action["text"], "合成一句");
+    peer.assert_idle();
+
+    peer.send(r#"{"v":2,"type":"send","handle":"h-1","epoch":1,"revision":1,"clientRequestId":"req-1","text":"合成一句"}"#);
+    peer.assert_idle();
+    assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+
+    peer.send(r#"{"v":2,"type":"send","handle":"h-1","epoch":1,"revision":1,"clientRequestId":"req-2","text":"另一句"}"#);
+    let rejected = peer.frame();
+    assert_eq!(rejected["action"], "send");
+    assert_eq!(rejected["clientRequestId"], "req-2");
+    assert_eq!(rejected["status"], "rejected");
+    assert_eq!(rejected["reason"], "unavailable");
+    assert!(rejected.get("text").is_none());
+
+    assert!(reader.v2_result(json!({"actionId":"a-1","status":"accepted","generation":1})));
+    let result = peer.frame();
+    assert_eq!(result, json!({"v":2,"type":"result","action":"send","clientRequestId":"req-1","status":"accepted","generation":1}));
+    peer.assert_idle();
+
+    peer.send(r#"{"v":2,"type":"send","handle":"h-1","epoch":1,"revision":1,"clientRequestId":"req-1","text":"合成一句"}"#);
+    let replay = peer.frame();
+    assert_eq!(replay, result);
+    assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+
+    peer.send(r#"{"v":2,"type":"send","handle":"h-1","epoch":1,"revision":1,"clientRequestId":"req-3","text":" /help "}"#);
+    let command = peer.frame();
+    assert_eq!(command["clientRequestId"], "req-3");
+    assert_eq!(command["status"], "rejected");
+    assert_eq!(command["reason"], "command");
+    assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+
+    peer.send(r#"{"v":2,"type":"send","handle":"h-1","epoch":1,"revision":1,"clientRequestId":"req-2","text":"另一句"}"#);
+    let replay_rejected = peer.frame();
+    assert_eq!(replay_rejected["clientRequestId"], "req-2");
+    assert_eq!(replay_rejected["status"], "rejected");
+    assert_eq!(replay_rejected["reason"], "unavailable");
+}
+
+#[cfg(unix)]
+#[test]
+fn v2_stop_idempotence_and_generation_priority() {
+    let (reader, mut peer, rx) = pair_v2();
+    handshake_v2(&reader, &mut peer);
+    peer.send(r#"{"v":2,"type":"send","handle":"h-1","epoch":1,"revision":1,"clientRequestId":"req-1","text":"一"}"#);
+    let send_action = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(send_action["actionId"], "a-1");
+    assert!(reader.v2_result(json!({"actionId":"a-1","status":"accepted","generation":1})));
+    assert_eq!(peer.frame()["status"], "accepted");
+
+    peer.send(r#"{"v":2,"type":"stop","handle":"h-1","epoch":1,"revision":1,"generation":1}"#);
+    let stop_action = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(stop_action["action"], "stop");
+    assert_eq!(stop_action["actionId"], "a-2");
+    assert_eq!(stop_action["generation"], 1);
+    peer.send(r#"{"v":2,"type":"stop","handle":"h-1","epoch":1,"revision":1,"generation":1}"#);
+    peer.assert_idle();
+    assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+    assert!(reader.v2_result(json!({"actionId":"a-2","status":"accepted","generation":1})));
+    let stopped = peer.frame();
+    assert_eq!(stopped, json!({"v":2,"type":"result","action":"stop","generation":1,"status":"accepted"}));
+
+    assert!(reader.publish(Some(character("更新"))).unwrap());
+    let snapshot2 = peer.frame();
+    assert_eq!(snapshot2["revision"], 2);
+    assert_eq!(snapshot2["seq"], 2);
+    ack_v2(&mut peer, &snapshot2);
+    peer.send(r#"{"v":2,"type":"stop","handle":"h-1","epoch":1,"revision":2,"generation":1}"#);
+    assert_eq!(peer.frame(), stopped);
+    assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+
+    peer.send(r#"{"v":2,"type":"send","handle":"h-1","epoch":1,"revision":2,"clientRequestId":"req-2","text":"二"}"#);
+    let send2 = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(send2["actionId"], "a-3");
+    assert!(reader.v2_result(json!({"actionId":"a-3","status":"accepted","generation":2})));
+    assert_eq!(peer.frame()["status"], "accepted");
+
+    peer.send(r#"{"v":2,"type":"stop","handle":"h-1","epoch":1,"revision":2,"generation":1}"#);
+    let old = peer.frame();
+    assert_eq!(old["action"], "stop");
+    assert_eq!(old["generation"], 1);
+    assert_eq!(old["status"], "rejected");
+    assert_eq!(old["reason"], "generation");
+    assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+
+    peer.send(r#"{"v":2,"type":"stop","handle":"h-1","epoch":1,"revision":2,"generation":3}"#);
+    let unknown = peer.frame();
+    assert_eq!(unknown["generation"], 3);
+    assert_eq!(unknown["status"], "rejected");
+    assert_eq!(unknown["reason"], "unavailable");
+}
+
+#[cfg(unix)]
+#[test]
+fn v2_open_extensions_present_and_result() {
+    let (reader, mut peer, rx) = pair_v2();
+    handshake_v2(&reader, &mut peer);
+    peer.send(r#"{"v":2,"type":"openExtensions","handle":"h-1","epoch":1,"revision":1}"#);
+    let action = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(action["action"], "openExtensions");
+    assert_eq!(action["actionId"], "a-1");
+    assert_eq!(action["target"]["kind"], "character");
+    peer.send(r#"{"v":2,"type":"openExtensions","handle":"h-1","epoch":1,"revision":1}"#);
+    let busy = peer.frame();
+    assert_eq!(busy["action"], "openExtensions");
+    assert_eq!(busy["status"], "rejected");
+    assert_eq!(busy["reason"], "unavailable");
+
+    assert!(reader.v2_result(json!({"actionId":"a-1","status":"accepted"})));
+    let without_present = peer.frame();
+    assert_eq!(without_present["status"], "rejected");
+    assert_eq!(without_present["reason"], "unavailable");
+
+    peer.send(r#"{"v":2,"type":"openExtensions","handle":"h-1","epoch":1,"revision":1}"#);
+    let second = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(second["actionId"], "a-2");
+    assert!(reader.v2_check_present("a-2"));
+    assert!(reader.v2_confirm_present("a-2"));
+    assert!(!reader.v2_check_present("a-2"));
+    assert!(reader.v2_result(json!({"actionId":"a-2","status":"accepted"})));
+    let accepted = peer.frame();
+    assert_eq!(accepted, json!({"v":2,"type":"result","action":"openExtensions","status":"accepted"}));
+}
+
+#[cfg(unix)]
+#[test]
+fn v2_binding_is_single_and_stale_results_are_ignored() {
+    let (reader, mut peer, rx) = pair_v2();
+    handshake_v2(&reader, &mut peer);
+    assert!(!reader.v2_bind(Arc::new(|_| true)));
+    peer.send(r#"{"v":2,"type":"send","handle":"h-1","epoch":1,"revision":1,"clientRequestId":"req-1","text":"一"}"#);
+    let action = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(action["actionId"], "a-1");
+    reader.leave();
+    let end = peer.frame();
+    assert_eq!(end["type"], "end");
+    assert_eq!(end["reason"], "changed");
+    assert!(!reader.v2_bind(Arc::new(|_| true)));
+    assert!(!reader.v2_result(json!({"actionId":"a-1","status":"accepted","generation":1})));
+    peer.assert_idle();
+    assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn v2_identity_and_ended_handle() {
+    let (reader, mut peer, rx) = pair_v2();
+    handshake_v2(&reader, &mut peer);
+    peer.send(r#"{"v":2,"type":"send","handle":"h-1","epoch":1,"revision":2,"clientRequestId":"req-1","text":"一"}"#);
+    let stale = peer.frame();
+    assert_eq!(stale["status"], "rejected");
+    assert_eq!(stale["reason"], "identity");
+    assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+
+    peer.send(r#"{"v":2,"type":"send","handle":"h-1","epoch":1,"revision":1,"clientRequestId":"req-2","text":"二"}"#);
+    assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap()["actionId"], "a-1");
+    assert!(reader.publish(Some(character("换"))).unwrap());
+    assert_eq!(peer.frame()["type"], "snapshot");
+    reader.leave();
+    let end = peer.frame();
+    assert_eq!(end["type"], "end");
+    peer.send(r#"{"v":2,"type":"send","handle":"h-1","epoch":1,"revision":1,"clientRequestId":"req-2","text":"二"}"#);
+    peer.assert_idle();
+}
+
+#[cfg(unix)]
+#[test]
+fn v2_send_high_water_and_recent_capacity() {
+    let (reader, mut peer, _rx) = pair_v2();
+    handshake_v2(&reader, &mut peer);
+    for number in 1..=65 {
+        peer.send(
+            &json!({
+                "v": 2,
+                "type": "send",
+                "handle": "h-1",
+                "epoch": 1,
+                "revision": 1,
+                "clientRequestId": format!("req-{number}"),
+                "text": "/skip"
+            })
+            .to_string(),
+        );
+        let result = peer.frame();
+        assert_eq!(result["clientRequestId"], format!("req-{number}"));
+        assert_eq!(result["reason"], "command");
+    }
+    peer.send(r#"{"v":2,"type":"send","handle":"h-1","epoch":1,"revision":1,"clientRequestId":"req-65","text":"/skip"}"#);
+    let replay = peer.frame();
+    assert_eq!(replay["clientRequestId"], "req-65");
+    assert_eq!(replay["reason"], "command");
+
+    peer.send(r#"{"v":2,"type":"send","handle":"h-1","epoch":1,"revision":1,"clientRequestId":"req-1","text":"/skip"}"#);
+    let evicted = peer.frame();
+    assert_eq!(evicted["clientRequestId"], "req-1");
+    assert_eq!(evicted["status"], "rejected");
+    assert_eq!(evicted["reason"], "unavailable");
+
+    peer.send(r#"{"v":2,"type":"send","handle":"h-1","epoch":1,"revision":1,"clientRequestId":"req-66","text":"/skip"}"#);
+    let new = peer.frame();
+    assert_eq!(new["clientRequestId"], "req-66");
+    assert_eq!(new["reason"], "command");
 }
