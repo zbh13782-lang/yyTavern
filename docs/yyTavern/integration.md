@@ -102,3 +102,13 @@ cd native && GOSUMDB=sum.golang.org gofmt -w navigation.go navigation_test.go &&
 `node scripts/check-rust-crate-boundaries.mjs` 退出码 0，输出 clean。`RUSTUP_TOOLCHAIN=nightly-2026-11-08 cargo test --manifest-path src-tauri/Cargo.toml -p yy-native-reader --offline` 为 24 通过、0 失败。`cargo check -p tauritavern --lib` 没有执行：自动审批对 `deveco/DeepSeek-V4.1-Flash-1214` 返回 HTTP 403，同一命令再试一次仍是 403。
 
 同目录验收把主树现编的 `yy-native-reader-accept` 与 `yyTavern` 放到主目录之外的同一临时目录。两者都是 Mach-O arm64。Go 侧使用 `GOCACHE` 在 `/tmp`、`GOPROXY=off`、`GOSUMDB=sum.golang.org`、`go build -mod=readonly -trimpath`。验收程序按 `current_exe` 同目录启动 `yyTavern --tt-stdio`，写入两份合成投影并等待 `ack`。进程退出码 0。临时目录和 `GOCACHE` 已删除。没有启动 `com.tauritavern.client`，没有推送。
+
+## 2027-01-01 非法帧关闭测试
+
+`yy/reader-order` 基于 `0cc29d26`。在完整 Rust 测试中，`illegal_frames_close_the_pipe` 偶尔收到 `Ok(true)`。对端写入完成时，读取线程可能尚未处理非法帧，此时另一个线程仍可发布。两个关闭用例改为先观察真实下行管道的 EOF，再断言发布返回 `ReaderError::Closed`。保留错误码检查，不改变生产调度或帧格式。
+
+- 修复前，90 份有完整结果的并发测试日志中有 2 份在同一断言失败。未完成的批次不计入。
+- 修复后，`cargo fmt -p yy-native-reader --check` 和 `cargo test --offline -p yy-native-reader` 通过。对同一测试二进制并行启动 6 个进程，每个进程使用 4 个测试线程，共运行 90 次，每次 24 项通过。
+- `node scripts/check-rust-crate-boundaries.mjs` 通过。`pnpm run test:rust` 通过 1365 项，忽略 1 项。
+- 主树与工作树运行 `pnpm run check` 均停在 macOS 图标契约。当前开发工具目录为 Command Line Tools。仅使用系统 PATH 的 `xcrun --no-cache --find actool` 找不到工具，默认环境则找到仓库的 `scripts/macos/actool`。该脚本再次执行 `xcrun actool`，最终报 `Argument list too long`。复验前需确认解析到 Xcode 的实际工具。
+- 以上为分支自测。合入前待独立审查。
