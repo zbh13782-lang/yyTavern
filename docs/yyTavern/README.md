@@ -1,6 +1,43 @@
 # yyTavern 迁移决策、架构边界与踩坑记录
 
-本文档记录 `yyTavern` 基于 **TT**（`Darkatse/TauriTavern v2.5.0`）与 **MyGo**（`egoist/mygo` 原生 UI，Metal 渲染后端）演进的架构决策、当前进度、边界约束及构建验证踩坑。性能实测基线与热点分析见 [performance.md](./performance.md)，阶段计划与验收见 [roadmap.md](./roadmap.md)，线程分工与组件哈希见 [handoff.md](./handoff.md)，通信方案见 [transport.md](./transport.md)，只读协议见 [protocol.md](./protocol.md)，行为矩阵见 [parity.md](./parity.md)，扩展与脚本档案见 [compatibility.md](./compatibility.md)。组件哈希以交接表为准，本文不记录主树 HEAD。
+[返回全仓文档](../README.md) · [仓库首页](../../README.md) · [本页架构设计](#2-核心模块与架构设计) · [构建与验证命令](#42-构建与验证命令)
+
+TT 指 Darkatse/TauriTavern 2.5.0，MyGo 指 egoist/mygo 的 Go 原生界面。MyGo 展示消息并保留内存草稿，`yy-history` 只读解析存档。生成和扩展由 TT 主 WebView 执行，写回由 TT 服务负责。
+
+## 入门和任务
+
+首次阅读建议按以下顺序。接手已有改动可直接查交接表。
+
+1. 读[背景与迁移决策](#1-背景与迁移决策)，了解为什么迁移界面并保留 TT 内核。
+2. 查[行为与验收矩阵](parity.md)，确定目标操作和需要观察的结果。
+3. 查[路线图](roadmap.md)，确认阶段依赖及“已提交”“已集成”“已验证”的判定条件。
+4. 查[交接表](handoff.md)，核对组件状态、提交哈希、接口归属与缺口。当前状态以该表为准。
+
+## 原生界面与性能
+
+- [消息行](surface.md)说明 TT 消息如何分片、渲染并进入 MyGo 阅读器。[资源库](resources.md)说明世界书、预设和角色卡的只读范围及读取预算。
+- [性能分析](performance.md)定位长会话的读取、布局和首屏开销。[启动与长会话验收](verification.md)记录如何复测，并区分无窗耗时与实际 Metal 帧率。
+
+## 进程通信
+
+- [传输方案](transport.md)解释为何选用父子进程标准流。[只读协议 v1](protocol.md)是当前约定，规定订阅、快照、确认与结束条件。
+- 沿数据流排查时，先看[页面投影](live.md)如何选取可展示文本，再查 [Rust 宿主](host.md)如何管理子进程与帧，最后看[原生订阅端](client.md)如何展示和取消订阅。
+- [控制协议 v2 草案](protocol-v2.md)讨论显式启用的发送、停止、打开扩展抽屉与最终回执。v1 的只读订阅不授予这些操作权限。
+
+## 生成与插件
+
+- [普通发送](generation.md)说明如何绑定输入与会话，以及何时拒绝斜杠命令。
+- [插件清单](plugins.md)说明只读扫描能识别哪些扩展与开关。扫描不加载脚本。
+- [扩展运行时](extension-runtime.md)说明为何在 TT 主 WebView 打开扩展面板。[兼容档案](compatibility.md)列出各项功能需要验证的实际行为。清单可见或面板打开都不能替代执行验收。
+
+## 集成验收
+
+- [集成记录](integration.md)列出导航接入顺序、接口测试和宿主验证结果。
+- [独立进程验收](e2e.md)说明如何隔离数据目录与 WebView，区分进程测试和完整 TT 联调。
+
+## 过程记录
+
+- [本地审查](review.md)记录审查范围、发现与复核结果。[文档审计](docs-audit.md)记录上游资料的保留依据和历史断链处理。
 
 ## 1. 背景与迁移决策
 
@@ -8,7 +45,7 @@
 
 1. **交互界面迁移至 MyGo 原生 UI（Metal）**：用 `native/` 下的 Go 程序承接会话列表、消息虚拟列表、楼层/正文搜索与输入草稿区，利用 `ui.List` 的按需测量与锚点跟随机制替换 WebView 滚动与排版层。
 2. **存档解析复用 TT 既有 Rust 核心**：通过独立只读命令行助手 `yy-history`（`src-tauri/crates/yy-history`）直接依赖 `tt-adapter-storage-core`，复用 TT 的 JSONL 解析、header integrity 校验与并发变更检测，避免在 Go 侧重复实现一套与 TT 分叉的存档解析器。
-3. **生成语义与生态兼容留在 JS 内核**：首版及后续交互发送阶段，世界书扫描、故事字符串（Handlebars）、宏替换、斜杠命令、扩展提示组装与模型请求继续保留在 TT 现有 JavaScript 内核中执行，原生 UI 仅作为输入、展示与控制面接入。TT 现有 JavaScript 内核是生成、世界书、宏、模板、扩展事件与 DOM 的权威执行环境，原生界面只接收展示数据；聊天与扩展状态写入仍由 TT 现有服务单一完成。通信由 TT Rust 宿主作为父进程，仅在启动参数带 `--yy-native-reader` 时创建同目录子进程 `yyTavern --tt-stdio`，经继承的 stdin/stdout 双向传递固定帧，不监听端口。方案见 [transport.md](./transport.md)（`8e40905`），只读协议 v1 见 [protocol.md](./protocol.md)（`1616618`，§11 已决）。主树另有评审稿 [protocol-v2.md](./protocol-v2.md)（`70539b0e`），该文件写明 v1 仍是唯一约定，未改代码。页面投影 `967526f` 已在主树。Rust 父端 `0b1b095` 未集成。实现仍须具备显式授权、目标会话校验、取消、去重与失败保留草稿，并先在隔离数据目录验证。与 TT 的联调未验。
+3. **保留 TT 的生成与扩展机制**。世界书扫描、故事字符串（Handlebars）、宏替换、斜杠命令、扩展提示、事件、DOM 与模型请求继续由 TT 的 JavaScript 内核处理。原生界面负责输入和展示，聊天与扩展状态由 TT 服务写入。v1 仅在 TT 带 `--yy-native-reader` 时启动同目录的 `yyTavern --tt-stdio`，通过继承的 stdin/stdout 传帧，不监听端口。控制操作需要显式授权、校验目标会话、支持取消与去重，失败时保留草稿。
 
 ## 2. 核心模块与架构设计
 
@@ -31,7 +68,8 @@ TT 沿袭 SillyTavern 生态，第三方扩展高度依赖全局上下文与事�
 - **全局状态与事件链**：`setExtensionPrompt` 写入全局 `extension_prompts`，世界书扫描（`getWorldInfoPrompt` / `checkWorldInfoInternal`）与提示词组装均读取该状态；生成过程中同步触发 `GENERATION_STARTED`、`GENERATION_AFTER_COMMANDS`、`GENERATE_BEFORE_COMBINE_PROMPTS`、`GENERATE_AFTER_COMBINE_PROMPTS`、`GENERATE_AFTER_DATA`、`CHAT_COMPLETION_PROMPT_READY`、`WORLD_INFO_ACTIVATED`，扩展可在这些节点修改注入内容与最终提示词。
 - **兼容代价分析**：
   - 若在 Go 或 Rust 中重写世界书扫描、递归预算、故事字符串编译（`renderStoryString`）和斜杠命令，需持续追平上游语义变化，且无法运行现有 JS 扩展，生态兼容成本高。
-  - 若保留 JS 生成内核、仅用原生 UI 替换聊天视图，需承担桥接与双轨维护代价：普通发送输入不通过 `messageText` 参数传递。主树 `8d67147`（含 `99f73dc` 与 `4e500ced`）在 `src/scripts/tauri/generation/normal-send-input.js` 模块内部提供 `createProvidedNormalSend`，返回带聊天身份的对象，经 `NORMAL_SEND_INPUT` 符号挂到传给 `Generate` 的 options；`readNormalSendInput` 不识别 `messageText` 字段；已捕获文本只接受 `normal` 类型；进入生成前拒绝斜杠命令。说明见 [generation.md](./generation.md)。该提交已集成，未验证，未接入 `native/`。写回未验。审查 #12 已记录合入。状态仍为已集成、未验证。群聊发送、无输入框时的斜杠命令、无 DOM 的 `addOneMessage`、流式阶段向原生界面推送气泡以及编辑等链路均未打通。`addOneMessage` 需后续支持无 DOM 提交；为依赖 DOM 的第三方扩展仍需保留隐藏 `#chat` 容器，世界书编辑器与扩展设置面板继续留在网页侧。
+  - 普通输入通过 `createProvidedNormalSend` 绑定聊天身份，再以 `NORMAL_SEND_INPUT` 符号传给 `Generate`。`readNormalSendInput` 只接受普通发送，不读取 `messageText`。已捕获的文本跳过网页待发附件，进入生成前拒绝斜杠命令。
+  - 迁移聊天视图时需区分 `addOneMessage` 的消息提交与 DOM 更新。依赖 DOM 的扩展仍需保留隐藏的 `#chat` 容器，世界书编辑器和扩展设置留在网页侧。
 
 | 保留在 JS 内核 | 交由 MyGo 原生 UI |
 | --- | --- |
@@ -48,41 +86,16 @@ TT 沿袭 SillyTavern 生态，第三方扩展高度依赖全局上下文与事�
 
 ## 3. 当前进度与边界
 
-### 已集成、未验证
+<a id="已集成未验证"></a>
+<a id="已提交待集成或待复核"></a>
 
-哈希与缺口的完整表见 [handoff.md](./handoff.md)。此处只记行为：
-
-- **只读存档目录扫描**（`native/history.go`）：扫描用户目录下的 `chats/`（按角色子目录及根目录独立会话归类）与 `group chats/`（归类为群聊），按修改时间倒序展示，默认指向 macOS 下 TT 用户数据目录，支持 `-data` 启动参数覆盖。
-- **Rust 只读解析接入**（`src-tauri/crates/yy-history` + `native/history.go`）：完整解析 BOM/CRLF、优先展示 `extra.display_text`、严格校验损坏 JSONL 与并发修改并快速失败。
-- **原生阅读、搜索与草稿**（`native/library.go`、`native/reader.go`、`native/search.go`；阅读器 `4bd1724`，正文搜索 `2015e0e`）：
-  - 侧边栏按角色名/会话标题实时筛选与手动刷新。
-  - 消息列表按需渲染、默认贴底、`Cmd+F` 聚焦搜索、支持 `#楼层` 精准跳转与正文子串循环定位、支持一键回到底部与单楼复制。
-  - 底部草稿区支持按会话路径隔离的内存草稿、Markdown 实时预览与一键复制。
-  - 颜色跟随系统明暗（`s.LightDark`）。窗口默认 `1160×820`，最小 `860×560`。没有应用内主题切换控件。
-- **三页导航**（`0654889`）：顶栏为会话、资源、插件。
-- **资源库**（`e0e156cf`，来源 `34cc1181`，含读取预算 `8635458`）：只读浏览世界书、OpenAI 预设与角色卡，文档见 [resources.md](./resources.md)。未验证。
-- **插件清单**（`dc738219`，含 `671e0ca` 的脚本分层开关与 `3b4d66e2`）：只扫描已安装扩展清单与 `disabledExtensions`，不加载脚本；仅在标准默认目录且无改写时启动已安装的 TauriTavern。文档见 [plugins.md](./plugins.md)。真实执行插件未验。
-- **页面投影**（`967526f`）：页面按只读协议上报静态文本窗口。文档见 [live.md](./live.md)。与 TT 的联调未验。
-- **扩展抽屉**（`8eb63f6f`，来源 `d1d4a2b`）：按当前会话点击已有扩展抽屉开关。真实行为未验。
-- **普通输入**（`8d67147`）：已捕获发送跳过网页待发附件，并在进入生成前拒绝斜杠命令。未接入 `native/`。写回未验。
-- **E2E**（`1324df3a`，来源 `c96e937`）：隔离标识下主窗口与弹窗使用非持久 WebView。记录见 [e2e.md](./e2e.md)（`acddead3`、`c6c4bdb4`）。待复核。该记录不代替插件执行、写回或 TT 联调。
-- **macOS 最小应用包构建**（`native/Makefile` + `native/Info.plist`）：支持打包 `dist/yyTavern.app` 并执行 ad-hoc 签名校验。重新打包与签名校验尚未作为阶段 1 验收记录。
-- **基线验证**：[verification.md](./verification.md) 记录实机 3 秒启动与 1245 条合成会话无窗基准。该次启动 stderr 含修复前的 `reader.go` Effect 写入。`62bdd55` 已把查询清除移出 Effect。审查 #13 记录目录重试已在主树。修复后的实机 stderr 尚未复测。实际 Metal 帧率尚未测量。
-
-### 已提交、待集成或待复核
-
-- `yy/host` `0b1b095`：补上 `changed` 收尾与 `ack` 超时。未进入主树。当前还在修进程回收与非 macOS 编译，该修正无新哈希。
-- `yy/client` `80c396b`：取消点击绑定当时显示的会话。待复核，未进入主树。
-- #17 正在查首帧回退。`yy/surface` `90f8fc66` 的消息行已经进入主树。首帧回退无新哈希。
-
-分支、接口归属与移交条件见 [handoff.md](./handoff.md)。阶段依赖与验收见 [roadmap.md](./roadmap.md)。行为条目见 [parity.md](./parity.md)。
+组件进度见[交接表](handoff.md)。上表描述职责划分，发送、停止、编辑、删除、重生成和 Swipe 切换等操作逐项按[行为矩阵](parity.md)验收。
 
 ### 当前边界（尚未覆盖）
 
-- **严格只读**：主树的原生界面不提供消息发送、编辑、删除、重生成、Swipe 切换或任何写回 JSONL 的能力；草稿仅驻留内存，关闭窗口即释放。普通输入 `8d67147` 已在主树，未接入 `native/`，写回未验。用户目标是 [parity.md](./parity.md) 的全部条目，含扩展与脚本；当前交付停在只读。真实执行插件、写回、与 TT 的联调均未验证。
-- **未接入 JS 生成内核**：模型调用、世界书激活、正则脚本、宏替换与第三方扩展尚未与原生界面桥接。页面投影 `967526f` 已在主树，联调未验。GitHub 远端为私有，已推送的 `yy/macos` 停在 `72ebf77`，其后本地提交随集成批次再推送。
-- **全量转译读取**：`yy-history` 当前一次读取整份 JSONL 并输出全部消息，尚未接入 `tt-adapter-storage-core` 的倒序分页接口。
-- **目录校验约束**：Go 侧目录扫描仅过滤隐藏目录/文件与非 `.jsonl` 文件；后续若接入写入或通过名称解析路径，需统一走 Rust 侧路径解析函数并校验别名键不含路径穿越片段。
+- **存档与草稿**。会话目录按修改时间倒序排列，角色会话、独立会话与群聊分别归类。阅读器支持 `Cmd+F`、`#楼层`、正文循环搜索和单楼复制。草稿按会话路径隔离，关闭窗口后释放。只读模式不修改 JSONL。
+- **读取与路径**。`yy-history` 一次输出整份存档。Go 目录扫描过滤隐藏项与非 JSONL 文件。按名称解析路径或写入时须由 Rust 统一解析并校验别名，防止路径穿越。
+- **隔离验收**。默认数据目录指向已安装的 TT。验收时用 `-data` 指定只含合成数据的临时目录，完整宿主隔离条件见[独立进程验收](e2e.md)。
 
 ## 4. 构建、验证与踩坑记录
 
@@ -114,7 +127,7 @@ cd native && GOSUMDB=sum.golang.org go test -count=1 ./...
 - `TestSnapshot`：验证群聊与角色会话扫描、BOM/CRLF 兼容、未知 `extra` 字段容忍、`extra.display_text` 优先展示，以及截断 JSON、非法 `integrity`、非对象行、非字符串 `mes` 等损坏存档的严格拒绝。
 - `TestReader`：构造 1245 条不定高合成会话，验证打开后从末尾按需渲染（`#1244` 可见、`#0` 未挂载）、`#334` 楼层搜索定位与单楼复制、回到底部、窗口缩放（`860×560`）、测试代码设置暗色、IME 组合输入（`Compose` + `Type`）、Markdown 预览、跨会话草稿隔离，以及全程结束后原始 JSONL 文件字节零变更。
 
-完整构建与打包目标见 `native/Makefile`：
+以下命令从仓库根目录执行，目标定义见 [native/Makefile](../../native/Makefile)。
 
 - `make -C native history`：使用 `--locked --release` 编译 `yy-history`。最低工具链是 `src-tauri/Cargo.toml` 的 `rust-version = "1.95"`。
 - `make -C native app`：构建并签名 `native/dist/yyTavern.app`。
