@@ -1,27 +1,30 @@
 # 文档
 
-yyTavern 的迁移决策、架构边界与当前进度以 [yyTavern](yyTavern/README.md) 为唯一入口。本页不复制那些事实。
+[仓库首页](../README.md)介绍项目与运行方式。yyTavern 在 TauriTavern 2.5.0（TT）上增加 macOS 原生界面。原生迁移文档说明 MyGo 如何接入，宿主文档说明 TT 继续提供的服务和兼容契约。
 
-下面索引本仓库仍在使用的 TauriTavern 宿主文档，涵盖 WebView、插件、数据布局、权限与平台契约。宿主安装包的检测与发布说明在 [更新渠道](CurrentState/UpdateChannels.md)、[Linux 分发](CurrentState/LinuxRepository.md) 与 [Windows 分发](CurrentState/WindowsDistribution.md)；安装来源是上游 TauriTavern 的 Release 与软件源。yyTavern 原生界面的构建记录在 yyTavern 文档中。
+## 常见任务
+
+| 任务 | 阅读入口 |
+| --- | --- |
+| 了解原生迁移范围和进度 | [原生迁移索引](yyTavern/README.md) · [阶段验收](yyTavern/roadmap.md) · [组件交接表](yyTavern/handoff.md) |
+| 构建和测试 macOS 原生应用 | [构建与验证命令](yyTavern/README.md#42-构建与验证命令) · [环境问题](yyTavern/README.md#41-环境与构建踩坑) |
+| 配置开发环境、提交改动 | [技术栈与检查命令](TechStack.md) · [项目哲学](../CONTRIBUTING.md#项目哲学) · [测试准入](../CONTRIBUTING.md#测试准入) |
+| 开发扩展、判断接口稳定性 | [扩展 API 目录](API/README.md) · [前端宿主契约](FrontendHostContract.md) |
+| 理解 Agent 的工作区、工具和运行过程 | [Agent 目录](Agent/README.md) |
+| 按功能查实现与源码位置 | [模块目录](CurrentState/README.md) · [文件传输](CurrentState/FileTransfer.md) |
 
 ## 上游参考
 
-先看 [项目哲学](../CONTRIBUTING.md#项目哲学)，了解项目如何处理兼容性、复杂度和维护成本。随后按工作方向选择入口：
+### TT 宿主开发
 
-| 方向 | 文档 |
-| --- | --- |
-| 仓库技术栈与开发检查 | [技术栈](TechStack.md) |
-| Rust 服务与 crate 边界 | [后端结构](BackendStructure.md) |
-| 前端启动、路由与集成 | [前端指南](FrontendGuide.md) |
-| 前端和扩展可观察的宿主行为 | [宿主契约](FrontendHostContract.md) |
-| 编写扩展 | [扩展 API](API/README.md) |
-| 理解或修改 Agent | [Agent](Agent/README.md) |
-| 文件导入、导出与暂存 | [文件传输](CurrentState/FileTransfer.md) |
-| 查找某个模块的实现 | [模块文档](CurrentState/README.md) |
-| Android / iOS / OpenHarmony 开发 | [Android](AndroidDevelopment.md)、[iOS](iOSDevelopment.md)、[OpenHarmony](OpenHarmonyDevelopment.md) |
+- **Rust 开发者**可从[后端结构](BackendStructure.md)查 crate 职责、依赖方向、命令边界与数据布局。
+- **WebView 开发者**可从[前端指南](FrontendGuide.md)查启动、路由与事件，从[无障碍指南](FrontendAccessibility.md)查键盘操作、焦点与控件标记。
+- **平台维护者**按目标系统查阅 [Android](AndroidDevelopment.md)、[iOS](iOSDevelopment.md) 或 [OpenHarmony](OpenHarmonyDevelopment.md) 的构建与平台约束。
 
-Agent 文档从文件、工作区、循环和日志讲起，再说明多 Agent 如何通过任务与结果协作。配置、工具、脚本和 API 可按需要继续查阅。
+### TT 安装与分发
+
+上游 TT 安装包来自发行页和软件源。版本检测见[更新渠道](CurrentState/UpdateChannels.md)，平台分发见 [Linux 软件源](CurrentState/LinuxRepository.md)与 [Windows 分发](CurrentState/WindowsDistribution.md)。macOS 原生应用的打包方法见上方构建入口。
 
 ## 维护文档
 
-每个主题保留一个主要入口，正文说明用途、工作方式和源码位置。接口用法放在 API 文档，字段与默认值引用源码。行为变化时更新所属主题，删除已经过时的说明。yyTavern 的进度只写在 `docs/yyTavern/`。
+主题正文记录行为、决策与源码位置，字段和默认值引用源码。新增专题时更新所属目录，原生迁移状态统一维护在[交接表](yyTavern/handoff.md)。
