@@ -230,6 +230,31 @@ func (h *v2UIHarness) checkDraft(want string) {
 	}
 }
 
+func (h *v2UIHarness) awaitDraft(want string) {
+	h.t.Helper()
+	h.click("消息")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		client := h.w.TextInputState().Client
+		if client != nil {
+			got, _ := client.TextForRange(ui.TextInputRange{End: 200})
+			if got == want {
+				return
+			}
+			if time.Now().After(deadline) {
+				h.t.Fatalf("草稿 %q，预期 %q", got, want)
+			}
+		} else if time.Now().After(deadline) {
+			h.t.Fatal("消息输入框未获得焦点")
+		}
+		if h.w.FrameRequested() {
+			h.w.Frame()
+		} else {
+			runtime.Gosched()
+		}
+	}
+}
+
 func (h *v2UIHarness) handshake() {
 	h.t.Helper()
 	h.read("hello")
@@ -295,6 +320,36 @@ func TestV2DraftVersionAndReplay(t *testing.T) {
 		if strings.Contains(h.stderr.String(), secret) {
 			t.Fatalf("标准错误包含正文 %q：%s", secret, h.stderr.String())
 		}
+	}
+}
+
+func TestV2DraftEditVersionBlocksOldAcceptedClear(t *testing.T) {
+	h := newV2UIHarness(t)
+	h.handshake()
+	h.snapshot(1, 1, 1, "h-1", "甲.png", "会话甲", "character", "甲正文")
+	h.click("消息")
+	h.w.Type("同文")
+	h.click("发送")
+	if send := h.read("send"); send["clientRequestId"] != "req-1" || send["text"] != "同文" {
+		t.Fatalf("首个 send 不符：%v", send)
+	}
+	h.click("消息")
+	h.w.Key(ui.Cmd, ui.KeyA)
+	h.w.Type("改文")
+	h.w.Key(ui.Cmd, ui.KeyA)
+	h.w.Type("同文")
+	h.write(`{"v":2,"type":"result","action":"send","clientRequestId":"req-1","status":"accepted","generation":7}`)
+	waitFor(t, h.w, "accepted")
+	h.checkDraft("同文")
+
+	h.click("发送")
+	if send := h.read("send"); send["clientRequestId"] != "req-2" || send["text"] != "同文" {
+		t.Fatalf("第二个 send 不符：%v", send)
+	}
+	h.write(`{"v":2,"type":"result","action":"send","clientRequestId":"req-2","status":"accepted","generation":8}`)
+	h.awaitDraft("")
+	if h.stderr.Len() != 0 {
+		t.Fatalf("版本回归测试出现错误：%s", h.stderr.String())
 	}
 }
 
@@ -519,7 +574,7 @@ func TestV2LocalRejectsAndStop(t *testing.T) {
 		t.Fatalf("新发送不符：%v", send)
 	}
 	h.write(`{"v":2,"type":"result","action":"send","clientRequestId":"req-2","status":"accepted","generation":6}`)
-	h.checkDraft("")
+	h.awaitDraft("")
 	h.w.Frame()
 	h.w.Frame()
 	h.click("停止")

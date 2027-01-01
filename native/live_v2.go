@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -36,9 +37,10 @@ type inboundV2 struct {
 }
 
 type sendAttempt struct {
-	id        string
-	text      string
-	targetKey string
+	id           string
+	text         string
+	targetKey    string
+	draftVersion uint64
 }
 
 type sendRecord struct {
@@ -64,15 +66,16 @@ const (
 )
 
 type intent struct {
-	kind       intentKind
-	handle     string
-	epoch      int64
-	revision   int64
-	text       string
-	generation int64
-	done       chan struct{}
-	once       sync.Once
-	sent       bool
+	kind         intentKind
+	handle       string
+	epoch        int64
+	revision     int64
+	text         string
+	draftVersion uint64
+	generation   int64
+	done         chan struct{}
+	once         sync.Once
+	sent         bool
 }
 
 func (in *intent) finish(sent bool) {
@@ -680,7 +683,7 @@ func (s *v2Session) handleIntent(in *intent) (bool, error) {
 			return false, err
 		}
 		s.nextReq++
-		s.sendInFlight = &sendAttempt{id: id, text: in.text, targetKey: targetKey(s.sub.target)}
+		s.sendInFlight = &sendAttempt{id: id, text: in.text, targetKey: targetKey(s.sub.target), draftVersion: in.draftVersion}
 		return true, nil
 	case intentStop:
 		if s.sub.target.Kind == "group" {
@@ -764,7 +767,7 @@ func (s *v2Session) onActiveResult(res resultMsg) error {
 				s.stopDisabled = false
 				s.status = "accepted"
 				st := s.buildState()
-				st.DraftClear = &draftClear{Key: attempt.targetKey, Expected: attempt.text}
+				st.DraftClear = &draftClear{Key: attempt.targetKey, Expected: encodeDraftClear(attempt.draftVersion, attempt.text)}
 				return s.apply(st)
 			}
 			return s.setStatus(res.Reason)
@@ -869,15 +872,32 @@ func (s *v2Session) fail(err error) error {
 	return err
 }
 
+func encodeDraftClear(version uint64, text string) string {
+	return strconv.FormatUint(version, 10) + "\x00" + text
+}
+
+func decodeDraftClear(value string) (uint64, string, bool) {
+	head, text, ok := strings.Cut(value, "\x00")
+	if !ok {
+		return 0, "", false
+	}
+	version, err := strconv.ParseUint(head, 10, 64)
+	if err != nil {
+		return 0, "", false
+	}
+	return version, text, true
+}
+
 type draftBridge struct {
 	mu         sync.Mutex
 	drafts     map[string]string
+	versions   map[string]uint64
 	currentKey string
 	draft      *ui.Signal[string]
 }
 
 func newDraftBridge(draft *ui.Signal[string]) *draftBridge {
-	return &draftBridge{drafts: map[string]string{}, draft: draft}
+	return &draftBridge{drafts: map[string]string{}, versions: map[string]uint64{}, draft: draft}
 }
 
 func (b *draftBridge) onInput() {
@@ -886,8 +906,18 @@ func (b *draftBridge) onInput() {
 	key := b.currentKey
 	if key != "" {
 		b.drafts[key] = text
+		b.versions[key]++
 	}
 	b.mu.Unlock()
+}
+
+func (b *draftBridge) version() uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.currentKey == "" {
+		return 0
+	}
+	return b.versions[b.currentKey]
 }
 
 func (b *draftBridge) apply(next liveState) {
@@ -906,17 +936,27 @@ func (b *draftBridge) apply(next liveState) {
 			b.drafts[b.currentKey] = b.draft.Peek()
 		}
 		b.currentKey = key
+		if _, ok := b.versions[key]; !ok {
+			b.versions[key] = 0
+		}
 		loaded := b.drafts[key]
 		b.mu.Unlock()
 		b.draft.Set(loaded)
 	}
 	if next.DraftClear != nil {
 		clear := next.DraftClear
-		if b.currentKey == clear.Key && b.draft.Peek() == clear.Expected {
-			b.draft.Set("")
+		version, expected, ok := decodeDraftClear(clear.Expected)
+		if ok && b.currentKey == clear.Key {
 			b.mu.Lock()
-			b.drafts[clear.Key] = ""
+			matches := b.versions[clear.Key] == version && b.draft.Peek() == expected
+			if matches {
+				b.drafts[clear.Key] = ""
+				b.versions[clear.Key]++
+			}
 			b.mu.Unlock()
+			if matches {
+				b.draft.Set("")
+			}
 		}
 	}
 }
@@ -997,7 +1037,7 @@ func renderLiveV2(st liveState, draft *ui.Signal[string], bridge *draftBridge, p
 				})
 				ui.TextInput(draft).Label("消息").Placeholder("输入发送正文").OnChange(bridge.onInput).Style(s.Grow(1))
 				ui.Button("发送").OnClick(func() {
-					push(&intent{kind: intentSend, handle: handle, epoch: epoch, revision: revision, text: draft.Peek()})
+					push(&intent{kind: intentSend, handle: handle, epoch: epoch, revision: revision, text: draft.Peek(), draftVersion: bridge.version()})
 				})
 				ui.Button("停止").Disabled(func() bool {
 					return !st.HasGeneration || st.Stopped || st.StopDisabled || st.Kind == "group"
