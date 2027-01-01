@@ -11,19 +11,39 @@ import (
 )
 
 type liveState struct {
-	Status string
-	Handle string
-	Epoch  int64
-	Kind   string
-	ID     string
-	ChatID string
-	Total  int64
-	Rows   []liveRow
-	Active bool
-	Failed bool
+	Status        string
+	Handle        string
+	Epoch         int64
+	Revision      int64
+	Version       int
+	Kind          string
+	ID            string
+	ChatID        string
+	Total         int64
+	Rows          []liveRow
+	Active        bool
+	Failed        bool
+	HasGeneration bool
+	Generation    int64
+	Stopped       bool
+	StopDisabled  bool
+	DraftClear    *draftClear
 }
 
-func livePage(in io.ReadCloser, out io.WriteCloser, errW io.Writer) {
+type draftClear struct {
+	Key      string
+	Expected string
+}
+
+func livePage(in io.ReadCloser, out io.WriteCloser, errW io.Writer, versions ...int) {
+	version := 1
+	if len(versions) > 0 {
+		version = versions[0]
+	}
+	if version == 2 {
+		liveV2Page(in, out, errW)
+		return
+	}
 	state := ui.NewSignal(&liveState{Status: "正在连接"})
 	c := ui.Current()
 	ctx, cancel := context.WithCancel(context.Background())
