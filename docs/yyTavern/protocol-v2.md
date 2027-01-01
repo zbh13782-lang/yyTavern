@@ -46,7 +46,12 @@ v2 不监听端口，不进入 `window.__TAURITAVERN__.api`，不提供可传入
 - 该快照仍是子进程界面正在显示的一帧。子进程先应用快照，再写 `ack`；`ack` 未写完，或更新的快照已经画上界面，都不发送动作。
 - 发送者是父进程本次拉起的那个 `--tt-stdio-v2` 子进程。
 
-宿主先按 v1 §7 的结构规则检查管道输入，版本值改为 2。未知类型、未声明字段、错误方向或越界均关闭连接。对已 `end` 的句柄丢弃后续动作和回执，不写任何 `result`，即使已有可重放的结果。握手顺序错误仍按 v1 §6 关闭。订阅后新动作身份失败（尚无快照、在途未确认或三元组不符）回 `rejected` / `identity`，不执行、不关闭连接。同一活动订阅已登记的发送重试优先按 §7 处理，不作为新动作重新校验修订。
+宿主先按 v1 §7 的结构规则检查管道输入，版本值改为 2。未知类型、未声明字段、错误方向或越界均关闭连接。对已 `end` 的句柄丢弃后续动作和回执，不写任何 `result`，即使已有可重放的结果。握手顺序错误仍按 v1 §6 关闭。订阅后动作身份失败（尚无快照、在途未确认，或 `handle`、`epoch`、`revision` 与当前已回执快照不符）回 `rejected` / `identity`，不执行、不关闭连接。
+
+同一活动订阅上的两种已知重试入口单独处理，且仍以活动 `handle` 与 `epoch` 有效为前提：
+
+- `send`：已登记的同 `clientRequestId` 重试优先按 §7 处理，不作为新动作重新校验 `revision`。
+- `stop`：结构校验、活动 `handle` 与 `epoch` 有效性优先；若当前订阅已接受更新的 `generation`，旧代次拒绝为 `generation`；若请求 `generation` 等于当前活动订阅已接受的最后一代且已有在途或已成功停止记录，则按 §6.3、§7 处理（不因后续快照推进 `revision` 拒绝为 `identity`）。其余新发起的 `stop` 须通过本节快照 `revision` 校验，完整优先级见 §6.3。
 
 动作帧不携带 `target`。父进程用已回执快照上的 `target` 作为所有者与 `chatId`。子进程不能在动作里另给一套身份。
 
@@ -109,11 +114,18 @@ v2 不监听端口，不进入 `window.__TAURITAVERN__.api`，不提供可传入
 {"v":2,"type":"result","action":"send","clientRequestId":"req-1","status":"accepted","generation":1}
 ```
 
-同一次生成的停止（假设仍在生成且快照修订未变）：
+同一次生成的停止（假设仍在生成且快照修订为 `1`）：
 
 ```json
 {"v":2,"type":"stop","handle":"h-1","epoch":1,"revision":1,"generation":1}
 {"v":2,"type":"result","action":"stop","generation":1,"status":"accepted"}
+```
+
+同一活动订阅上，该最后一代 `generation: 1` 已成功停止后（即使后续快照已把 `revision` 推进到 `2`，且尚无更新一代被接受），重送同 `handle` + `generation` 的 `stop` 只重放 `accepted` 且不再调用 `stopGeneration()`；若该会话后来又接受了 `generation: 2`，再送 `generation: 1` 按优先级回 `generation`：
+
+```json
+{"v":2,"type":"stop","handle":"h-1","epoch":1,"revision":2,"generation":1}
+{"v":2,"type":"result","action":"stop","generation":1,"status":"rejected","reason":"generation"}
 ```
 
 以下各例相互独立。活动会话身份不符时连接保持，草稿保留：
@@ -184,7 +196,7 @@ await invoke('yy_v2_result', {
 
 页面用载荷里的 `target` 复核当前聊天，再执行。投影里角色目标的 `id` 是 avatar 文件名，群目标的 `id` 是群标识。复核比较这一组 `kind`、`id`、`chatId`。构造 `createProvidedNormalSend` 时，`characterId` 取同一次读取里的 `thisChid`，`groupId` 为空，`chatId` 为 `target.chatId`。这次读取和 `createProvidedNormalSend` 之间不再 `await`。若中间发生 `await`，必须重新读取并再次核对，通过后才构造发送。不一致则回 `identity`，不调用加载聊天的入口。
 
-`openExtensions`：页面先按投影身份复核。通过后只调用 `invoke('yy_v2_present', { actionId })`。Rust 按 §6.1 检查调用者与绑定，并核对 `actionId` 属于正在进行的这一次 `openExtensions`，且该动作的 `handle`、`epoch`、`revision` 仍等于当前已回执快照。核对通过后调用既有 `present_main_window`。核对与呈现都成功时命令返回 `true`。任一不成立或呈现失败时返回 `false`，不打开抽屉。返回 `true` 之后，页面再次核对身份，通过才按 `doDrawerOpenClick` 打开 `#extensions-settings-button`。该函数在抽屉已经打开时返回，因此重复帧保持打开，不走会关闭抽屉的图标点击。`accepted` 只表示第二次核对已通过且抽屉已打开或保持打开。第一次核对通过不写 `result`。命令返回 `false`、调用失败、找不到开关或操作后抽屉仍关闭时，结果为 `unavailable`。第二次核对失败时不打开抽屉，结果为 `identity`。此时主窗口可能已经显示。不切回旧聊天，不发出 `CHAT_CHANGED` 或 `CHAT_LOADED`。
+`openExtensions`：页面先按投影身份复核。通过后只调用 `invoke('yy_v2_present', { actionId })`。Rust 按 §6.1 检查调用者与绑定，并核对 `actionId` 属于正在进行的这一次 `openExtensions`，且该动作的 `handle`、`epoch`、`revision` 仍等于当前已回执快照。核对通过后调用既有 `present_main_window`。核对与呈现都成功时命令返回 `true`。任一不成立或呈现失败时返回 `false`，不打开抽屉。返回 `true` 之后，页面再次核对身份，不一致则不触发打开，回 `rejected` / `identity`（此时主窗口可能已经显示，不切回旧聊天，不发出 `CHAT_CHANGED` 或 `CHAT_LOADED`）。第二次核对通过后，检查 `#extensions-settings-button` 的面板 `#rm_extensions_block`：若已打开（`isTopLevelDrawerOpen` 为真，具备 `openDrawer` 且不带 `closedDrawer`），直接幂等回 `accepted`，不再触发点击。若当前关闭，通过 `.drawer-opener[data-target="extensions-settings-button"]` 触发既有 `doDrawerOpenClick` / `doNavbarIconClick` 路径，仅发起一次；不得对未完成的异步打开重复点击，也不得调用会关闭已开抽屉的 `doNavbarIconClick` 关闭分支。由于其他未固定顶栏抽屉打开且 `animation_duration > 0` 时，`doNavbarIconClick` 会先关闭其他抽屉并 `await delay(animation_duration)` 再调用 `setTopLevelDrawerOpen(panel, true)`，页面须等待可观察终态（`#rm_extensions_block` 触发 `tt-drawer-state-change` 或状态检查确认 `isTopLevelDrawerOpen` 为真，且离开 `closedDrawer`），同时监听或复核目标会话。观察到抽屉打开后须再次核对当前目标仍一致，一致才回 `accepted`；若等待期间目标变更回 `identity`；若开关缺失、抽屉处于 `resizing`、呈现命令返回 `false` 或调用失败、等待超时、或终态仍为关闭，均回 `unavailable`。第一次核对通过或刚触发点击均不写 `result`。
 
 `send`：父进程先用与 `isChatInputSlashCommand` 相同的规则处理 `text`。trim 之后以 `/` 开头则结果为 `command`，不把正文写入通道。空字符串结果为 `unavailable`。群目标结果为 `unavailable`。通过后，页面先核身份，再检查是否已有生成在执行。已有生成时拒绝为 `unavailable`。进入可能让出执行权的操作前登记发送，避免二次进入。在同一 JavaScript 上下文调用 `createProvidedNormalSend({ text, identity })`，再以 `type === 'normal'` 调用 `Generate`。`attachPendingFiles` 保持该入口已有的 `false`，不读 `#file_form_input`，不清 `#send_textarea`。
 
@@ -192,7 +204,15 @@ await invoke('yy_v2_result', {
 
 `accepted` 确认用户消息已发送，生成仍可能继续。页面以一次用户发起的普通生成为单位维护 `generation`。工具调用导致的递归 `Generate` 沿用同一归属，不重新发送用户输入，不分配新代次，也不再回执。直到实际生成结束，另一号码的 `send` 均拒绝为 `unavailable`。宿主可直接拒绝未核销期间的并发请求；核销后的实际运行状态由页面检查。
 
-`stop` 仍须通过 §3 的当前快照检查。宿主只转发同一活动会话已接受的 `send` 所属的 `generation`。同一会话后续快照可更新修订，生成归属不随之转移。页面先复核身份，再确认当前执行仍属于该用户级生成，才可调用一次 `stopGeneration()`。尚未接受、已经结束或无法确认归属时拒绝为 `unavailable`，代次不匹配时拒绝为 `generation`。同一活动会话内已核销的成功停止请求优先按重试处理，沿用原成功结果，不再中断。停止请求获回执不作为生成已结束的依据。
+`stop` 按下列固定优先级判定，前一步不成立时不进入后续判断，且结果 `status` 与 `reason` 严格遵守 §4：
+
+1. **结构校验、已结束句柄与活动会话身份优先**。先按 §3 做帧结构校验与已结束句柄检查（不合法关闭连接，已 `end` 句柄静默丢弃）。再确认活动 `handle` 与 `epoch` 有效、当前订阅已写出快照且无在途未确认快照（活动会话身份无效或未就绪时拒绝为 `identity`）；若当前已回执目标为群聊，直接拒绝为 `unavailable`。页面执行前同样先复核 `target` 身份，不符回 `identity`。
+2. **更新的已接受代次优先淘汰旧代次**。在活动会话身份有效的前提下，若该活动会话（或页面侧生成追踪）存在更新的已接受 `generation`，任何旧代次的 `stop`（即使该旧代次曾成功停止，或帧内 `revision` 落后于最新快照）一律拒绝为 `generation`，不重放旧成功，不调用 `stopGeneration()`。旧代次的已停止记录在更新代次被接受时即失效并释放。
+3. **当前最后一代的同 `handle` + `generation` 幂等重放与在途静默**。仅当请求 `generation` 等于当前活动会话已接受的最后一代时生效，且与 `revision` 的关系按 §3 处理：该最后一代的同 `handle` + `generation` 已成功停止时，直接重放 `accepted`（不要求 `revision` 仍等于原快照，也不再转发页面或再次调用 `stopGeneration()`）；该最后一代已有在途 `stop` 时，重复帧静默等待原在途结果，不再下发页面，不写第二笔 `result`。
+4. **新发起 `stop` 的 `revision` 与可停止归属校验**。对尚未停止且无在途记录的新 `stop`，要求帧内 `revision` 等于当前已回执快照（不符回 `identity`）。宿主只转发同一活动会话已接受的当前最后一代 `send` 所属的 `generation`；同一会话后续快照推进 `revision` 不转移生成归属。页面复核 `target` 后，再确认当前执行仍属于该用户级生成，才可调用一次 `stopGeneration()`。重试不得再次取消。
+5. **其余不可归属或已结束情形**。若无更新的已接受代次，通过上述身份与 `revision` 校验后，请求 `generation` 从未被本会话接受、对应生成已经自然结束、或页面无法确认当前运行归属于该代次，一律拒绝为 `unavailable`，不调用 `stopGeneration()`。
+
+**`stop` 停止记录的释放时机**：活动订阅 `end`（`changed`、`cancelled`、`closed`）或连接关闭时立即清空；同一活动会话接受更新一代 `send` 时立即释放上一代的停止记录；同一代次对应的生成在页面侧确认结束后，若无更新代次，该代次曾成功停止的幂等记录可保留至订阅结束或更新代次到达，以便同一最后一代的延迟重试重放 `accepted` 而不再触发取消，但对从未成功停止且已自然结束的代次仍按第 5 项拒绝为 `unavailable`。停止请求获 `accepted` 回执本身不作为生成已结束的依据。
 
 ## 7. 幂等与草稿
 
@@ -204,12 +224,13 @@ await invoke('yy_v2_result', {
 | 同一发送已核销，结果仍在记忆范围内 | 仅向原活动订阅重放原 `result`，包括拒绝结果。按 §4 不分配 `seq`，不重新执行 |
 | 同一号码在其他会话出现 | 已结束句柄按 §3 丢弃。新会话复用旧号时拒绝为 `duplicate`，不移交原结果，不执行 |
 | 另一号码的发送在前一笔未核销或生成仍在运行时到达 | 新号码得到 `rejected` / `unavailable`，不得替换第一笔或中断原生成 |
+| 同一活动 `handle`、`epoch` 上重试当前最后一代的 `stop` | 按 §6.3 优先级处理：在途重复静默等待原结果；已成功停止则重放 `accepted` 且不受后续快照 `revision` 推进阻断、不再转发或取消；一旦存在更新的已接受 `generation`，旧代次停止记录释放并一律回 `generation` |
 | Go 收到同一活动订阅内已核销发送的重放 | 对照请求号和完整终态字段。完全一致则幂等丢弃，连接保持，不更改草稿、生成归属或新请求。矛盾结果按协议错误拒绝 |
 | 订阅结束、跨会话或无法对应当前请求的结果 | 结束时撤销旧等待。旧结果不得清除草稿、核销新请求或改变新会话，`changed` 后等待下一快照期间也不例外 |
 
 父子两端的已完成记录必须有界，仅保留核销所需标识与终态，不保存正文。在途请求不能被完成记录挤出。记录过期后禁止重新投递业务动作或推定成功，无法确认的重放不得改变状态。现有任意字符串 ID 的判定限制见 §11。
 
-Go 等待最终结果期间不再发同类动作。宿主收到在途期间另一笔 `openExtensions` 时拒绝为 `unavailable`，不替换原动作。该动作没有请求号，不套用发送重放规则。停止按 §6.3 处理。
+Go 等待最终结果期间不再发同类动作。宿主收到在途期间另一笔 `openExtensions` 时拒绝为 `unavailable`，不替换原动作。该动作没有请求号，不套用发送重放规则。`stop` 按 §3 与 §6.3 的固定优先级处理：仅当前活动 `handle`、当前最后一代的在途 `stop` 重复静默、已成功停止重放 `accepted`；存在更新的已接受代次时旧代次一律拒绝为 `generation`；无新代次且未接受、已自然结束或无法确认归属时拒绝为 `unavailable`；停止记录在订阅结束、连接关闭或接受更新代次时释放。
 
 仅当首次核销本会话同号 `send` 的 `accepted`，且输入仍为发出时的草稿，Go 才清空该草稿。拒绝、断开、身份变化或仅写完请求均保留草稿。新的点击只能替换尚未发出的本地意图。
 
@@ -226,8 +247,8 @@ Go 等待最终结果期间不再发同类动作。宿主收到在途期间另�
 | Rust | `yy_v2_result` | 仅接收 `result`，按 §6.2 校验并核销 |
 | JS | `APP_READY` 后的通道回调 | 调用 `yy_v2_bind`，复核 `target`，按 §6.3 执行，由 `yy_v2_result` 回传终态 |
 | JS | `createProvidedNormalSend`、`Generate('normal')` | `characterId` 用同一次读取的 `thisChid`。普通文字的唯一执行路径 |
-| JS | `yy_v2_present` 与 `doDrawerOpenClick` | 扩展抽屉的唯一打开路径。`present_main_window` 不由页面直接调用 |
-| JS | `stopGeneration` | 仅当前已接受代次调用一次 |
+| JS | `yy_v2_present`、`isTopLevelDrawerOpen` 与 `doDrawerOpenClick` | 扩展抽屉的唯一打开路径：先复核目标，已开时幂等返回，关闭时仅触发一次并等待可观察打开终态且再核目标；`present_main_window` 不由页面直接调用 |
+| JS | `stopGeneration` | 按 §6.3 优先级校验后仅对当前最后一代已接受生成调用一次，重试不再取消 |
 | Go | `--tt-stdio-v2` 下的 `serve` | `hello` 的 `v` 为 2，核对 `capabilities` 后 `subscribe` |
 | Go | 动作发送 | 只携带当前已显示且已写完 `ack` 的 `handle`、`epoch`、`revision`。等待最终 `result` 期间不再发同一种动作 |
 
@@ -241,8 +262,9 @@ Go 等待最终结果期间不再发同类动作。宿主收到在途期间另�
 | 只有 `--yy-native-reader-v2` | 子进程参数只有 `--tt-stdio-v2`。握手为 `hello`、带固定 `capabilities` 的 `ready`、`subscribe` |
 | 两个宿主参数，或子进程两个 stdio 参数 | 不创建可读的 v2 管道 |
 | `yy_v2_bind` | 只接受 `toPage`。非 `main`、未运行 v2、重复绑定返回 `false`，通道不更换 |
-| 已回执快照上的 `openExtensions` | 第一次复核后 `yy_v2_present({actionId})` 返回 `true`，随后抽屉离开 `closedDrawer`；再次执行仍打开；无聊天加载事件；无中间 `status` |
-| `yy_v2_present` 返回 `false` 或第二次复核失败 | 结果为 `unavailable` 或 `identity`；不点击抽屉；不写成 `accepted` |
+| 已回执快照上的 `openExtensions`（抽屉原本已打开） | 第一次复核后 `yy_v2_present({actionId})` 返回 `true`，第二次复核通过，检测到 `#rm_extensions_block` 已打开，直接幂等回 `accepted`；不重复点击；不关闭抽屉；无聊天加载事件；无中间 `status` |
+| 已回执快照上的 `openExtensions`（抽屉关闭，含其他未固定抽屉打开且 `animation_duration > 0` 的异步切换场景） | 第一次复核后 `yy_v2_present({actionId})` 返回 `true`，第二次复核通过后仅触发一次打开；等待 `#rm_extensions_block` 进入 `openDrawer`（离开 `closedDrawer`）且再次确认目标未变后才回 `accepted`；等待期间不重复点击反向关闭 |
+| `openExtensions` 呈现失败、超时、抽屉仍关闭或等待期间目标变更 | `yy_v2_present` 返回 `false`、调用失败、开关缺失、抽屉 `resizing`、等待超时或终态仍关闭时回 `unavailable`；第二次复核失败或异步等待期间目标变更时回 `identity`；不写成 `accepted` |
 | 三元组过期或在途未确认 | 结果 `identity`；不呈现为成功打开；不调用 `Generate`；草稿字节不变 |
 | `send` 被 `message_sent` 接受 | 结果 `accepted` 且带 `generation`；`characterId` 来自构造当时的 `thisChid`；草稿在这一结果之后才清空；日志与结果帧不含 `text` |
 | 只写完 `send` 帧、或身份在写入前变化 | 草稿仍在；无第二份 `chat[]` |
@@ -254,7 +276,8 @@ Go 等待最终结果期间不再发同类动作。宿主收到在途期间另�
 | 回执没有 `status` | 等待结束为 `rejected` / `unavailable`，不写成 `accepted` |
 | 已 `end` 的 `handle` 上迟到回执 | 宿主丢弃，不写 `result` |
 | trim 后以 `/` 开头、空文本、群目标、附件字段 | `/` 为 `command`，其余为 `unavailable` 或未声明字段关闭；不执行斜杠，不读文件输入 |
-| `stop` 使用已经 `accepted` 的 `generation` | 只调用一次 `stopGeneration()`；另一代次的停止为 `generation`，且不调用该函数 |
+| `stop` 使用当前活动会话最后一代已 `accepted` 的 `generation` | 首次通过 §3 与身份校验后只调用一次 `stopGeneration()` 并回 `accepted`；在途重复帧静默等待原结果不写第二帧；同一活动 `handle` + `generation` 成功停止后（即使后续快照推进 `revision`）重试重放 `accepted` 且不再调用 `stopGeneration()` |
+| `stop` 遇到更新代次、未接受、已自然结束、归属不可确认或无效会话 | 存在更新的已接受 `generation` 时，旧代次（含曾成功停止者）一律回 `generation` 且不调用 `stopGeneration()`；无更新代次且未接受、已自然结束或归属不可确认时回 `unavailable`；活动会话身份无效或未就绪时按优先规则回 `identity`；已 `end` 句柄丢弃 |
 | v1 连接上出现 `send` 或 `openExtensions` | 按未知类型关闭 |
 
 ## 10. 不可用
@@ -274,3 +297,4 @@ Go 等待最终结果期间不再发同类动作。宿主收到在途期间另�
 - **跨会话关联**。`result` 不携带句柄。`openExtensions` 无请求号，`stop` 仅回显代次。若旧结果违反顺序在新会话同类等待期间到达，Go 缺少独立判据。需核实宿主串行写出和失效处理能否排除歧义。
 - **绑定与失效**。同一 `main` 内的脚本共享调用环境，标签无法鉴别具体脚本。需核实重载通知、失效时未决动作如何结束，以及一次绑定限制下如何恢复。不得用 JS 自报来源解决。v1 的 `yy_native_reader_enabled()` 在仅启用 v2 时为假，还须核对页面投影启动条件。
 - **生成归属**。[src/script.js](../../src/script.js) 的工具流程会再次调用 `Generate('normal')`，`stopGeneration()` 可同时接触 Agent、流处理器与中止控制器。需确认外层生成实际结束的判据和递归期间的当前归属。仅凭全局停止事件或一次函数返回无法确认停止对象。
+- **异步抽屉超时阈值**。`doNavbarIconClick` 在关闭其他未固定顶栏抽屉且 `animation_duration > 0` 时异步延迟打开 `#rm_extensions_block`。需结合默认动画时长（`ANIMATION_DURATION_DEFAULT = 125` ms）与渲染调度确定 `openExtensions` 的具体等待超时值及测试口径。

@@ -20,13 +20,13 @@
 
 1. 读取 WebView 当前聊天的 `kind`、`id`、`chatId`。三者与当前投影 `target` 一致才继续。任一不一致、当前没有聊天、或 `target` 尚未写出：拒绝。提示说明当前聊天已经不是该目标。不调用 `present_main_window` 的成功路径，不打开扩展面板，不发出 `CHAT_CHANGED` 或 `CHAT_LOADED`，不写 `chat[]` 与设置。
 2. 一致时由 Rust 宿主调用 `present_main_window`，窗口标签 `main`。
-3. 窗口显示后再次核对当前聊天，身份变化则拒绝。仍一致时按 `doDrawerOpenClick` 打开 `#extensions-settings-button`。该函数在 `isTopLevelDrawerOpen` 为真时直接返回（`src/script.js`）。因此再次执行保持抽屉打开。不调用 `doNavbarIconClick` 的关闭分支，该分支会 `setTopLevelDrawerOpen(panel, false)`。不注入节点，不替换 `#send_textarea`，不另写 `extension_settings`。
+3. 窗口显示后再次核对当前聊天，身份变化则拒绝。仍一致时检查 `#rm_extensions_block`：若 `isTopLevelDrawerOpen` 已为真（`openDrawer` 且不带 `closedDrawer`），直接幂等成功，不再触发点击。若当前关闭，通过 `.drawer-opener[data-target="extensions-settings-button"]` 走既有 `doDrawerOpenClick` / `doNavbarIconClick` 路径，仅触发一次（`src/script.js`）。由于其他未固定顶栏抽屉处于打开状态且 `animation_duration > 0` 时，`doNavbarIconClick` 会先关闭其他抽屉并 `await delay(animation_duration)` 后再调用 `setTopLevelDrawerOpen(panel, true)`，点击返回并不代表抽屉已经打开；调用方须等待可观察打开终态（`tt-drawer-state-change` 或 `isTopLevelDrawerOpen` 为真且离开 `closedDrawer`）并再次复核当前目标仍一致后才计为成功。等待超时、抽屉处于 `resizing`、或终态仍关闭则失败；等待期间目标变化则按身份不符拒绝。不得在打开中途重复点击，也不得走会调用 `setTopLevelDrawerOpen(panel, false)` 的 `doNavbarIconClick` 关闭分支。不注入节点，不替换 `#send_textarea`，不另写 `extension_settings`。
 
 `open -b` 仍只表示启动已安装正式库。它不携带投影 `target`，不能当作本动作。插件清单只显示安装与启用字段，不加载脚本。
 
 ## v2 扩展面板动作（评审稿）
 
-主树未接入 v2。启动参数、`openExtensions` 的完整帧和回执以[协议草案](protocol-v2.md)为准。动作绑定到已确认快照的 `handle`、`epoch`、`revision`。窗口呈现前后均须核对当前会话，按[执行与归属](protocol-v2.md#63-执行与归属)处理。现行 [v1](protocol.md) 保持只读，收到该动作按未知类型关闭连接。
+主树未接入 v2。启动参数、`openExtensions` 的完整帧和回执以[协议草案](protocol-v2.md)为准。动作绑定到已确认快照的 `handle`、`epoch`、`revision`。窗口呈现前后均须复核当前会话；抽屉已打开时直接幂等，关闭时仅触发一次并等待可观察打开终态（含其他未固定抽屉异步切换延迟）且再核目标，超时或终态仍关回 `unavailable`，等待期间目标变更回 `identity`，按[执行与归属](protocol-v2.md#63-执行与归属)处理。现行 [v1](protocol.md) 保持只读，收到该动作按未知类型关闭连接。
 
 ## 验收
 
@@ -34,9 +34,10 @@
 
 | 步骤 | 通过标准 |
 | --- | --- |
-| 父进程持有合成投影，且 WebView 的 `kind`、`id`、`chatId` 与之相同 | 标签 `main` 被 `show` 并获得焦点；`#rm_extensions_block` 离开 `closedDrawer`；未调用 `selectCharacterById` / `openGroupChat`；未启动第二个 `com.tauritavern.client` |
-| 抽屉已经打开时再执行一次 | 抽屉保持打开；不进入 `doNavbarIconClick` 的关闭分支 |
-| WebView 已在另一会话，或当前没有聊天 | 动作为拒绝并带提示；不呈现为成功打开；无 `CHAT_CHANGED` / `CHAT_LOADED`；`chat[]` 与设置字节不变 |
+| 父进程持有合成投影，且 WebView 的 `kind`、`id`、`chatId` 与之相同（抽屉原关闭，含其他未固定抽屉打开且 `animation_duration > 0` 的异步场景） | 标签 `main` 被 `show` 并获得焦点；仅触发一次打开后等待 `#rm_extensions_block` 进入 `openDrawer`（离开 `closedDrawer`）且再次复核目标未变才成功；中途不重复点击；未调用 `selectCharacterById` / `openGroupChat`；未启动第二个 `com.tauritavern.client` |
+| 抽屉已经打开时再执行一次 | 复核目标后检测到已打开，直接幂等成功；抽屉保持打开；不重复点击；不进入 `doNavbarIconClick` 的关闭分支 |
+| WebView 已在另一会话、当前没有聊天，或在异步打开等待期间切换目标 | 动作为拒绝并带提示（v2 回 `identity`）；不呈现为成功打开；无 `CHAT_CHANGED` / `CHAT_LOADED`；`chat[]` 与设置字节不变 |
+| 开关缺失、抽屉 `resizing`、呈现失败、等待超时或终态仍关闭 | 动作为失败（v2 回 `unavailable`）；不写成成功打开；不重复点击反向关闭 |
 | 插件页「打开原版扩展环境」 | 行为仍是 `open -b` 的正式库限制；不把它记为同一会话已打开 |
 | 虚拟化默认 false | 未走 `activateRequiredChatSurfaceExtensions`；渲染条数不超过 `chat_truncation` |
 | v1 管道 | 帧类型仍只有 [protocol.md](./protocol.md) §3 的七种；无 JS 字符串，无第二份聊天写入 |
