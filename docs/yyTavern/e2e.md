@@ -193,3 +193,35 @@ TAURITAVERN_SKIP_WEB_BUILD=1 node scripts/tauri-app.mjs build --bundles app --co
 4. 进程退出后删除临时包。不要清理 `~/Library`。
 
 `precheck.mjs` 只合并 JSON，看不见 WKWebView。不另写启动脚本，避免在未证实隔离时把启动做成可执行入口。非持久库是否生效，要等这次进程预检：打开路径落在用户目录时，隔离不成立。
+
+## 2027-01-01 主树隔离宿主实测
+
+本次在 `yy/macos` 的 `39816548` 构建。与指定基线 `20e81f71` 相比仅两份 README 有变化。`git merge-base --is-ancestor` 对 `893cabd`、`80c396b`、`c96e937` 均返回 0。
+
+### 构建与打包
+
+`node tests/yy-native-e2e/precheck.mjs` 返回 0，合并后的标识为 `com.tauritavern.e2e.isolated`。`node tests/yy-native-e2e/run.mjs` 输出合法 13、拒绝 17，尾窗为 52 条中的索引 2 至 51。该命令未传入子程序。
+
+以下命令在仓库根目录执行，`d` 为本次在 `/private/tmp` 下创建的临时目录，已创建包目录和缓存目录。
+
+```sh
+TAURI_CONFIG="$(cat tests/yy-native-e2e/tauri.isolated.conf.json)" \
+RUSTUP_TOOLCHAIN=nightly-2026-11-08 CARGO_BUILD_JOBS=4 \
+cargo build --manifest-path src-tauri/Cargo.toml -p tauritavern --bin tauritavern --release --offline
+(cd native && GOCACHE="$d/cache" GOPROXY=off GOSUMDB=sum.golang.org \
+  go build -mod=readonly -trimpath -o "$d/TTIsolated.app/Contents/MacOS/yyTavern" .)
+```
+
+两次构建均返回 0，Rust release 构建用时 8 分 18 秒。Cargo 指纹记录了隔离配置和 `default`、`custom-protocol` 特性。`frontendDist` 指向仓库的 `src`，`tauritavern_lib.d` 包含 `index.html`、`src/dist` 的 core、editor、optional 三个生产包和 `yy-live/native-reader.js`。
+
+`PATH=/usr/bin:/bin xcrun --no-cache -f actool` 找不到工具。手工组装临时包，沿用 `Info.macos.plist`，设置隔离标识和 `CFBundleExecutable=tauritavern`，按配置复制 `default`、`frontend-templates` 和图标。两个 arm64 可执行文件同在 `Contents/MacOS`，目录中无其他文件。先对子程序再对包执行 `codesign --force --sign -`，`codesign --verify --deep --strict --verbose=2` 返回 0。签名、Info.plist 和编译配置的标识一致。宿主二进制含隔离标识和 `nonPersistentDataStore`。已核对主窗口与弹窗按该标识启用 `incognito(true)`。
+
+### 单实例冲突
+
+从临时目录直接执行包内 `tauritavern --yy-native-reader`，仅为该次运行设置 `TAURITAVERN_RUNTIME_MODE=portable`，将 HOME、CFFIXED_USER_HOME 和 TMPDIR 指向临时目录，并通过 `sandbox-exec` 禁止访问 `/Users` 和远端 IP。未预置数据。约 1.6 秒后进程返回 0，标准输出与标准错误均为空，未生成 `data` 和 `logs`。
+
+启动后用 `stat` 和 `lsof -nP -Fpc /tmp/com_tauritavern_e2e_isolated_si.sock` 核对，套接字修改时间为当日 10:59:58，早于本次启动，已有一个 `tauritavern` 持有。macOS 的 `tauri-plugin-single-instance` 2.5.3 按编译标识生成固定套接字路径，成功通知已有实例后直接退出。临时包目录与 portable 数据根不会改变该路径。
+
+本轮仅验证构建和签名。未观察到本次宿主建窗、WebView 存储与缓存、portable 数据落点、MyGo 握手、页面投影、会话切换或正常退出回收。未读取已有实例的窗口或数据，未停止该实例或删除套接字。本次临时目录已移至废纸篓。
+
+请 Codex 决策。建议由原启动方退出已有隔离实例。复验前先检查上述套接字，若仍有持有者或归属不明，停止启动，避免通知其他实例。确认无冲突后再按四项隔离条件复验。
