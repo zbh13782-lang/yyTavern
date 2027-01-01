@@ -236,8 +236,8 @@ test('send rejects commands, empty text, and unknown fields after identity', asy
     const extra = await runner.run({ ...sendAction('file', '你好'), file: 'a.png' });
     assert.deepEqual(command, { actionId: 'cmd', status: 'rejected', reason: 'command' });
     assert.deepEqual(empty, { actionId: 'empty', status: 'rejected', reason: 'unavailable' });
-    assert.deepEqual(extra, { actionId: 'file', discarded: true });
-    assert.equal(extra.status, undefined);
+    assert.deepEqual(extra, { actionId: 'file', status: 'rejected', reason: 'unavailable' });
+    assert.equal(extra.status, 'rejected');
     assert.equal(generates, 0);
     assert.equal(reads, 2);
 });
@@ -261,6 +261,21 @@ test('stale identity is rejected before empty and slash checks', async () => {
     assert.deepEqual(group, { actionId: 'group', status: 'rejected', reason: 'identity' });
     assert.equal(generates, 0);
     assert.equal(reads, 4);
+});
+
+test('actions with an actionId return a legal rejected receipt for invalid targets', async () => {
+    let generates = 0;
+    const runner = runnerFor(async () => characterState(), () => {
+        generates += 1;
+    });
+    const invalidTarget = { kind: 'character', id: '../角色甲.png', chatId: '会话甲' };
+    const opened = await runner.run({ actionId: 'bad-open', action: 'openExtensions', target: invalidTarget });
+    const sent = await runner.run(sendAction('bad-send', '你好', invalidTarget));
+    const stopped = await runner.run(stopAction('bad-stop', 1, invalidTarget));
+    assert.deepEqual(opened, { actionId: 'bad-open', status: 'rejected', reason: 'identity' });
+    assert.deepEqual(sent, { actionId: 'bad-send', status: 'rejected', reason: 'identity' });
+    assert.deepEqual(stopped, { actionId: 'bad-stop', status: 'rejected', reason: 'identity', generation: 1 });
+    assert.equal(generates, 0);
 });
 
 test('whitespace is sent and a failed send consumes its generation', async () => {
@@ -650,4 +665,74 @@ test('v2 page binds once and reports results only after a successful bind', asyn
     } finally {
         console.error = previousError;
     }
+});
+
+
+test('v2 page dispatches queued and new actions in FIFO order and keeps stop available after send acceptance', async () => {
+    const calls = [];
+    const eventSource = { on() {}, removeListener() {} };
+    let deliver = null;
+    let releaseLoad;
+    const loadGate = new Promise((resolve) => {
+        releaseLoad = resolve;
+    });
+    const releaseGeneration = deferred();
+    const drawer = fakeDrawer();
+    const starting = startYyV2Page({
+        platform: 'macos',
+        eventSource,
+        invoke: async (command, args) => {
+            calls.push({ command, args });
+            if (command === 'yy_v2_bind' || command === 'yy_v2_present' || command === 'yy_publish_projection') {
+                return true;
+            }
+            if (command === 'yy_v2_result') {
+                return undefined;
+            }
+            return false;
+        },
+        channelFactory: (onmessage) => {
+            deliver = onmessage;
+            return { channel: 'queue-test' };
+        },
+        loadScript: async () => {
+            await loadGate;
+            return {
+                Generate: (type, options) => withGeneration(type, options, false, async (owner) => {
+                    const controller = new AbortController();
+                    owner?.attachController(controller);
+                    const provided = readNormalSendInput(options);
+                    noteProvidedSendAccepted(provided, { mes: provided.text });
+                    await releaseGeneration.promise;
+                }),
+                stopGeneration: owner => owner.stop(),
+            };
+        },
+        readSession: async () => characterState(),
+        document: drawer.document,
+    });
+    await flushGeneration();
+    assert.equal(calls[0].command, 'yy_v2_bind');
+    deliver({ actionId: 'q-1', action: 'openExtensions', target: characterTarget });
+    deliver({ actionId: 'q-2', action: 'openExtensions', target: characterTarget });
+    releaseLoad();
+    assert.equal(await starting, true);
+    await flushGeneration();
+    const firstResults = calls.filter(call => call.command === 'yy_v2_result').map(call => call.args.result);
+    assert.deepEqual(firstResults, [
+        { actionId: 'q-1', status: 'accepted' },
+        { actionId: 'q-2', status: 'accepted' },
+    ]);
+    assert.deepEqual(calls.filter(call => call.command === 'yy_v2_present').map(call => call.args.actionId), ['q-1', 'q-2']);
+
+    deliver(sendAction('send-1', '合成一句'));
+    await flushGeneration();
+    const sendResults = calls.filter(call => call.command === 'yy_v2_result').map(call => call.args.result);
+    assert.deepEqual(sendResults.at(-1), { actionId: 'send-1', status: 'accepted', generation: 1 });
+    deliver(stopAction('stop-1', 1));
+    await flushGeneration();
+    const stopResults = calls.filter(call => call.command === 'yy_v2_result').map(call => call.args.result);
+    assert.deepEqual(stopResults.at(-1), { actionId: 'stop-1', status: 'accepted', generation: 1 });
+    releaseGeneration.resolve();
+    await flushGeneration();
 });

@@ -12,7 +12,7 @@
 
 1. 创建唯一的页面回调通道 `toPage`。
 2. 调用 `invoke('yy_v2_bind', { toPage })`。返回非 `true` 或抛错时静默返回 `false`，不创建投影监听，不重试；单次绑定丢失须重新启动。
-3. 绑定成功后才加载 `script.js`，创建动作执行器并按通道送达顺序处理动作。最终回执以 `invoke('yy_v2_result', { result })` 回传，回执没有 `status` 时不回传。
+3. 绑定成功后才加载 `script.js` 并创建动作执行器。脚本尚未就绪时先到的动作与之后从通道到达的动作进入同一个 FIFO 队列，按送达顺序逐个处理；每个动作等 `runner.run` 返回并写完 `yy_v2_result` 后才处理下一项。最终回执以 `invoke('yy_v2_result', { result })` 回传；被抑制的重复 `actionId` 没有 `status`，不回传。`send` 的 `accepted` 在用户消息发送边界就返回，队列随后可立即处理 `stop`，不必等真实生成链退出。
 4. 启动与 v1 共用的 `yy_publish_projection` 发布器，使仅启用 v2 时也上报投影。v1 的 `startYyNativeReader` 不调用 `yy_v2_bind`，其开关与投影不变。
 
 窗口呈现只通过 `invoke('yy_v2_present', { actionId })`。页面不传来源、会话或动作类型；重载后旧回执由宿主按绑定丢弃。
@@ -32,7 +32,7 @@
 
 ## 3. 执行
 
-共同前提：先按精确字段集合解析，未声明字段丢弃且不回传结果；再复核当前会话身份，读失败、无会话或目标不一致回 `identity`，不加载聊天。角色目标比较投影的 `kind`、`id`（avatar 文件名）、`chatId`；构造 `createProvidedNormalSend` 时 `characterId` 取同一次读取的 `thisChid`，`groupId` 为空，`chatId` 为 `target.chatId`，中间不再 `await`。
+共同前提：先按精确字段集合解析。动作带合法 `actionId` 时，多余字段、未知动作或字段类型不符一律回 `rejected` / `unavailable`，不留在途动作；缺少或非法 `actionId` 无法形成合法回执，才丢弃且不回传。再复核当前会话身份，目标结构非法、读失败、无会话或目标不一致回 `identity`，不加载聊天。角色目标比较投影的 `kind`、`id`（avatar 文件名）、`chatId`；构造 `createProvidedNormalSend` 时 `characterId` 取同一次读取的 `thisChid`，`groupId` 为空，`chatId` 为 `target.chatId`，中间不再 `await`。
 
 `openExtensions`：
 
@@ -43,7 +43,7 @@
 5. 关闭时检查 `.drawer-opener[data-target="extensions-settings-button"]` 与 `resizing`；缺失或调整中回 `unavailable`，只触发一次点击。
 6. 等待可观察打开终态：监听 `#rm_extensions_block` 的 `tt-drawer-state-change` 与类变化，上限 2000 ms。终态后再次复核目标；等待期间目标变化回 `identity`，打开则 `accepted`，超时、终态仍关闭或点击失败回 `unavailable`。
 
-`send`：身份复核通过后依次检查已有生成或另一次发送在途（`unavailable`）、群目标（`unavailable`）、空字符串（`unavailable`）、trim 后以 `/` 开头（`command`），再在同一同步段创建 `createProvidedNormalSend` 并调用 `Generate('normal', { [NORMAL_SEND_INPUT]: provided, [GENERATION_OWNER]: owner })`。不读 `#file_form_input`，不清 `#send_textarea`。仅在该次发送的 `message_sent` 通知后回 `accepted` 并带 `generation`；`ChatChangedBeforeSendError` 回 `identity`；其他失败或无通知回 `unavailable`。
+`send`：身份复核通过后依次检查已有生成或另一次发送在途（`unavailable`）、群目标（`unavailable`）、空字符串（`unavailable`）、trim 后以 `/` 开头（`command`），再在同一同步段创建 `createProvidedNormalSend` 并调用 `Generate('normal', { [NORMAL_SEND_INPUT]: provided, [GENERATION_OWNER]: owner })`。不读 `#file_form_input`，不清 `#send_textarea`。`sendMessageAsUser` 在 `saveChatConditional` 成功并写出 `MESSAGE_SENT` 之后、`addOneMessage`、`reloadCurrentChat` 与 `finalizeMessageContent` 之前，对传入的已捕获发送一次性调用 `noteProvidedSendAccepted`；其后的渲染或扩展抛错不会把已发送写成拒绝，也不会产生第二张回执。`accepted` 带本次 `generation`；`ChatChangedBeforeSendError` 与写入前身份变化回 `identity`；其他失败或未到通知边界回 `unavailable`。
 
 `stop`：先身份复核；群目标回 `unavailable`。按固定优先级：
 
@@ -68,18 +68,20 @@
 | `send` | 空闲检查、群目标、空串、缺 `generate` | `unavailable` |
 | `send` | 斜杠命令 | `command` |
 | `send` | `Generate` 通知前身份变化 | `identity` |
+| 三个动作 | 动作带合法 `actionId` 但字段多余、类型不符或未知动作 | `unavailable` |
+| 三个动作 | 目标结构非法 | `identity` |
 | `stop` | 旧代次被更新代次淘汰 | `generation` |
 | `stop` | 未接受、已自然结束、归属不可确认或群目标 | `unavailable` |
 
 ## 5. 验证
 
-`tests/yy-actions.test.mjs` 在 Node 中加载动作模块、`normal-send-input.js`、`native-reader.js` 与 `v2-page.js`，用真实的 `withGeneration`、`ProvidedGeneration` 与状态检查覆盖：身份先于空串与斜杠、发送忙碌与同号不重送、`accepted` 后保持忙碌、停止只调用一次、旧停止不取消新请求、新代次淘汰旧停止记录、自然结束不调用 `stopGeneration`、`openExtensions` 呈现失败/已开/调整中/延迟打开/超时/等待期间目标变化，以及 `yy_v2_bind` 失败静默不回传、成功后才加载脚本并发布仅 v2 投影、动作走 `yy_v2_present` 与 `yy_v2_result`。原有 `startYyNativeReader` 断言仍确认 v1 不调用 `yy_v2_bind`。
+`tests/yy-actions.test.mjs` 在 Node 中加载动作模块、`normal-send-input.js`、`native-reader.js` 与 `v2-page.js`，用真实的 `withGeneration`、`ProvidedGeneration` 与状态检查覆盖：身份先于空串与斜杠、发送忙碌与同号不重送、`accepted` 后保持忙碌、停止只调用一次、旧停止不取消新请求、新代次淘汰旧停止记录、自然结束不调用 `stopGeneration`、`openExtensions` 呈现失败/已开/调整中/延迟打开/超时/等待期间目标变化、带 `actionId` 的非法目标与字段返回合法拒绝回执，以及 `yy_v2_bind` 失败静默不回传、成功后才加载脚本并发布仅 v2 投影、动作走 `yy_v2_present` 与 `yy_v2_result`、绑定前排队动作与后续动作按 FIFO 逐个派发且 `send` 接受后 `stop` 可继续处理。原有 `startYyNativeReader` 断言仍确认 v1 不调用 `yy_v2_bind`。
 
 `tests/yy-actions-dom.test.mjs` 在 Chromium 中加载真实动作模块、`drawers.js` 与 `withGeneration`：验证两次身份复核、抽屉已开、异步延迟打开、等待期间会话变化为 `identity`，以及发送不读文件输入、不清草稿。
 
 `tests/webview/yy-actions-send.test.mjs` 在既有 Web Host 浏览器框架中加载真实 `script.js` 验证已捕获发送身份过时在发起 provider 请求前拒绝且草稿与聊天不变。`accepted` 之后真实 `Generate` 会继续进入 provider 请求，框架固定后端的回放端点未被使用；`accepted` 后浏览器级草稿与附件保留、第二笔发送拦截仍由 Node 与 DOM 测试覆盖。
 
-`script.js` 不能在 `node --test` 中加载；其中 `runGeneration` 的控制器与流绑定、`stopGeneration` 的 `ProvidedGeneration` 分支与无参数网页取消路径只经静态检查核对，未做真实浏览器联调。
+`script.js` 不能在 `node --test` 中加载；`sendMessageAsUser` 在 `MESSAGE_SENT` 后的通知边界、`runGeneration` 的控制器与流绑定、`stopGeneration` 的 `ProvidedGeneration` 分支与无参数网页取消路径只经静态检查核对，未做真实浏览器联调。
 
 ## 6. 交接
 

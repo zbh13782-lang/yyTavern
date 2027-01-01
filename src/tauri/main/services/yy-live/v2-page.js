@@ -32,20 +32,33 @@ export async function startYyV2Page({
     }
 
     let runner = null;
-    const queued = [];
-    const deliver = (action) => {
-        if (!runner) {
-            queued.push(action);
+    const pending = [];
+    let draining = false;
+    async function drain() {
+        if (draining || !runner) {
             return;
         }
-        void Promise.resolve(runner.run(action)).then((receipt) => {
-            if (!receipt || typeof receipt.status !== 'string') {
-                return;
+        draining = true;
+        try {
+            while (pending.length > 0) {
+                const action = pending.shift();
+                try {
+                    const receipt = await runner.run(action);
+                    if (!receipt || typeof receipt.status !== 'string') {
+                        continue;
+                    }
+                    await invoke('yy_v2_result', { result: receipt });
+                } catch (error) {
+                    console.error('[TauriTavern] Native reader v2 result:', error);
+                }
             }
-            return invoke('yy_v2_result', { result: receipt });
-        }).catch((error) => {
-            console.error('[TauriTavern] Native reader v2 result:', error);
-        });
+        } finally {
+            draining = false;
+        }
+    }
+    const deliver = (action) => {
+        pending.push(action);
+        void drain();
     };
 
     let channel;
@@ -78,9 +91,7 @@ export async function startYyV2Page({
         generate: main.Generate,
         stopGeneration: main.stopGeneration,
     });
-    for (const action of queued.splice(0)) {
-        deliver(action);
-    }
+    void drain();
 
     const publisher = createYyProjectionPublisher({ invoke, eventSource, readSession });
     await publisher.start();

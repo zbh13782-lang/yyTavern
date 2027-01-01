@@ -65,14 +65,8 @@ function createGate() {
 
 function failure(actionId, error) {
     const code = error && error.code;
-    if (code === 'invalid-target') {
-        return discarded(actionId);
-    }
-    if (code === 'unreadable' || code === 'absent' || code === 'mismatch') {
+    if (code === 'invalid-target' || code === 'unreadable' || code === 'absent' || code === 'mismatch') {
         return rejected(actionId, 'identity');
-    }
-    if (code === 'missing-opener') {
-        return rejected(actionId, 'unavailable');
     }
     return rejected(actionId, 'unavailable');
 }
@@ -129,13 +123,13 @@ export function createYyV2ActionRunner({
                     ? STOP_KEYS
                     : null;
         if (!keys || !exactKeys(action, keys)) {
-            return { actionId, receipt: discarded(actionId) };
+            return { actionId, receipt: rejected(actionId, 'unavailable') };
         }
         if (action.action === 'send' && typeof action.text !== 'string') {
-            return { actionId, receipt: discarded(actionId) };
+            return { actionId, receipt: rejected(actionId, 'unavailable') };
         }
         if (action.action === 'stop' && !isGeneration(action.generation)) {
-            return { actionId, receipt: discarded(actionId) };
+            return { actionId, receipt: rejected(actionId, 'unavailable') };
         }
         return { actionId, action };
     }

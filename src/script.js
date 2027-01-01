@@ -5584,11 +5584,7 @@ async function runGeneration(type, options = {}, dryRun = false, generationOwner
         if (messageBias && !removeMacros(textareaText)) {
             sendSystemMessage(system_message_types.GENERIC, ' ', { bias: messageBias });
         } else {
-            const sentMessage = await sendMessageAsUserAtProviderBarrier(textareaText, messageBias, attachPendingFiles);
-            // message_sent for this provided send has already been emitted. The send_if_empty branch does not notify.
-            if (providedSend) {
-                noteProvidedSendAccepted(providedSend, sentMessage);
-            }
+            await sendMessageAsUserAtProviderBarrier(textareaText, messageBias, attachPendingFiles, providedSend);
         }
     } else if (textareaText == '' && !automatic_trigger && !dryRun && [undefined, 'normal'].includes(type) && main_api == 'openai' && oai_settings.send_if_empty.trim().length > 0 && !depth) {
         // Use send_if_empty if set and the user message is empty. Only when sending messages normally
@@ -7456,7 +7452,7 @@ export function removeMacros(str) {
  * @param {boolean} [attachPendingFiles=true] When false, leave the webpage file draft unread and unsent.
  * @returns {Promise<any>} A promise that resolves to the message when it is inserted.
  */
-export async function sendMessageAsUser(messageText, messageBias, insertAt = null, compact = false, name = name1, avatar = user_avatar, commitReason = CHAT_COMMIT_REASON.MUTATION, attachPendingFiles = true) {
+export async function sendMessageAsUser(messageText, messageBias, insertAt = null, compact = false, name = name1, avatar = user_avatar, commitReason = CHAT_COMMIT_REASON.MUTATION, attachPendingFiles = true, providedSend = null) {
     messageText = getRegexedString(messageText, regex_placement.USER_INPUT);
 
     const message = {
@@ -7498,6 +7494,9 @@ export async function sendMessageAsUser(messageText, messageBias, insertAt = nul
             chat.splice(insertAt, 0, message);
             await saveChatConditional(commitReason);
             await eventSource.emit(event_types.MESSAGE_SENT, insertAt);
+            if (providedSend) {
+                noteProvidedSendAccepted(providedSend, message);
+            }
             await reloadCurrentChat();
         });
         await finalizeMessageContent(insertAt, event_types.USER_MESSAGE_RENDERED);
@@ -7508,6 +7507,9 @@ export async function sendMessageAsUser(messageText, messageBias, insertAt = nul
             await saveChatConditional(commitReason);
             chat_id = (chat.length - 1);
             await eventSource.emit(event_types.MESSAGE_SENT, chat_id);
+            if (providedSend) {
+                noteProvidedSendAccepted(providedSend, message);
+            }
             addOneMessage(message);
         });
         await finalizeMessageContent(chat_id, event_types.USER_MESSAGE_RENDERED);
@@ -7516,7 +7518,7 @@ export async function sendMessageAsUser(messageText, messageBias, insertAt = nul
     return message;
 }
 
-export function sendMessageAsUserAtProviderBarrier(messageText, messageBias, attachPendingFiles = true) {
+export function sendMessageAsUserAtProviderBarrier(messageText, messageBias, attachPendingFiles = true, providedSend = null) {
     return sendMessageAsUser(
         messageText,
         messageBias,
@@ -7526,6 +7528,7 @@ export function sendMessageAsUserAtProviderBarrier(messageText, messageBias, att
         user_avatar,
         CHAT_COMMIT_REASON.PROVIDER_BARRIER,
         attachPendingFiles,
+        providedSend,
     );
 }
 
