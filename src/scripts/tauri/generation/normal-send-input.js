@@ -224,3 +224,108 @@ export function normalSendHasPendingComposerFile(attachPendingFiles) {
     }
     return fileInput.files.length > 0;
 }
+
+const acceptanceWatchers = new WeakMap();
+export const GENERATION_OWNER = Symbol('generationOwner');
+
+let activeCalls = 0;
+let currentOwner = null;
+
+export function generationBusy() {
+    return activeCalls > 0;
+}
+
+export class ProvidedGeneration {
+    controller = null;
+    stream = null;
+    calls = 0;
+
+    attachController(controller) {
+        this.controller = controller;
+    }
+
+    attachStream(stream) {
+        this.stream = stream;
+    }
+
+    detachStream(stream) {
+        if (this.stream === stream) {
+            this.stream = null;
+        }
+    }
+
+    availability() {
+        if (!this.calls || !this.controller || this.controller.signal.aborted) {
+            return 'unavailable';
+        }
+        if (currentOwner !== this) {
+            return 'generation';
+        }
+        return 'accepted';
+    }
+
+    stop() {
+        const status = this.availability();
+        if (status !== 'accepted') {
+            return status;
+        }
+        this.controller.abort('Clicked stop button');
+        this.stream?.onStopStreaming();
+        return 'accepted';
+    }
+}
+
+// A continuation can outlive the call that launched it. Only explicit descendants share ownership.
+export async function withGeneration(type, options, dryRun, run) {
+    const owner = options?.[GENERATION_OWNER];
+    if (owner) {
+        if (!owner.calls) {
+            currentOwner = owner;
+        }
+        owner.calls++;
+    } else if (!dryRun && type !== 'quiet') {
+        currentOwner = null;
+    }
+    activeCalls++;
+    try {
+        return await run(owner ?? null);
+    } finally {
+        activeCalls--;
+        if (owner && --owner.calls === 0) {
+            owner.controller = null;
+            owner.stream = null;
+            if (currentOwner === owner) {
+                currentOwner = null;
+            }
+        }
+    }
+}
+
+/**
+ * @param {ProvidedNormalSend} provided
+ * @param {(message: unknown) => void} notify
+ */
+export function watchProvidedSendAcceptance(provided, notify) {
+    if (typeof notify !== 'function') {
+        throw new TypeError('provided send acceptance notify must be a function');
+    }
+    if (acceptanceWatchers.has(provided)) {
+        throw new Error('provided send acceptance is already watched');
+    }
+    acceptanceWatchers.set(provided, notify);
+}
+
+/**
+ * Called only for the provided send whose sendMessageAsUser has emitted message_sent.
+ * A webpage send has no watcher and does not notify a captured send.
+ * @param {ProvidedNormalSend} provided
+ * @param {unknown} message
+ */
+export function noteProvidedSendAccepted(provided, message) {
+    const notify = acceptanceWatchers.get(provided);
+    if (typeof notify !== 'function') {
+        return;
+    }
+    acceptanceWatchers.delete(provided);
+    notify(message);
+}

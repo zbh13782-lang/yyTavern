@@ -407,13 +407,17 @@ import { createGenerationIdleGate } from './scripts/util/generation-idle-gate.js
 import { shouldEmitCharacterMessageEvents, shouldUnblockGenerationAfterUnhandledError } from './scripts/util/generation-lifecycle.js';
 import {
     ChatChangedBeforeSendError,
+    GENERATION_OWNER,
+    ProvidedGeneration,
     assertProvidedNormalSendApplicable,
     assertProvidedSendStillCurrent,
     isChatInputSlashCommand,
     normalSendHasPendingComposerFile,
+    noteProvidedSendAccepted,
     readNormalSendInput,
     resolveNormalSendCommandInput,
     resolveNormalSendUserText,
+    withGeneration,
 } from './scripts/tauri/generation/normal-send-input.js';
 import { AudioPlayer } from './scripts/audio-player.js';
 import { evaluateMacroEnv, captureContext as captureMacroContext } from './scripts/macros/macro-system.js';
@@ -5346,6 +5350,10 @@ function currentNormalSendIdentity() {
 }
 
 async function GenerateInternal(type, options = {}, dryRun = false) {
+    return withGeneration(type, options, dryRun, owner => runGeneration(type, options, dryRun, owner));
+}
+
+async function runGeneration(type, options = {}, dryRun = false, generationOwner = null) {
     const providedSend = readNormalSendInput(options);
     assertProvidedNormalSendApplicable(providedSend, {
         type,
@@ -5393,6 +5401,7 @@ async function GenerateInternal(type, options = {}, dryRun = false) {
     if (!(abortController && signal)) {
         abortController = new AbortController();
     }
+    generationOwner?.attachController(abortController);
 
     // OpenAI doesn't need instruct mode. Use OAI main prompt instead.
     const isInstruct = power_user.instruct.enabled && main_api !== 'openai';
@@ -5575,7 +5584,7 @@ async function GenerateInternal(type, options = {}, dryRun = false) {
         if (messageBias && !removeMacros(textareaText)) {
             sendSystemMessage(system_message_types.GENERIC, ' ', { bias: messageBias });
         } else {
-            await sendMessageAsUserAtProviderBarrier(textareaText, messageBias, attachPendingFiles);
+            await sendMessageAsUserAtProviderBarrier(textareaText, messageBias, attachPendingFiles, providedSend);
         }
     } else if (textareaText == '' && !automatic_trigger && !dryRun && [undefined, 'normal'].includes(type) && main_api == 'openai' && oai_settings.send_if_empty.trim().length > 0 && !depth) {
         // Use send_if_empty if set and the user message is empty. Only when sending messages normally
@@ -6639,6 +6648,7 @@ async function GenerateInternal(type, options = {}, dryRun = false) {
         if (isStreamingEnabled() && type !== 'quiet') {
             continue_mag = promptReasoning.removePrefix(continue_mag);
             streamingProcessor = new StreamingProcessor(type, force_name2, generation_started, continue_mag, promptReasoning);
+            generationOwner?.attachStream(streamingProcessor);
             if (isContinue) {
                 // Save reply does add cycle text to the prompt, so it's not needed here
                 streamingProcessor.firstMessageText = '';
@@ -6689,10 +6699,12 @@ async function GenerateInternal(type, options = {}, dryRun = false) {
                             ToolManager.showToolCallError(invocationResult.errors);
                         }
                         unblockGeneration(type);
+                        generationOwner?.detachStream(streamingProcessor);
                         streamingProcessor = null;
                         return;
                     }
 
+                    generationOwner?.detachStream(streamingProcessor);
                     streamingProcessor = null;
                     depth = depth + 1;
                     try {
@@ -6704,12 +6716,13 @@ async function GenerateInternal(type, options = {}, dryRun = false) {
                         unblockGeneration(type);
                         return;
                     }
-                    return Generate('normal', { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, depth, [LEGACY_MCP_GENERATION_CONTEXT]: legacyMcpContext }, dryRun);
+                    return Generate('normal', { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, depth, [LEGACY_MCP_GENERATION_CONTEXT]: legacyMcpContext, ...(generationOwner ? { [GENERATION_OWNER]: generationOwner } : {}) }, dryRun);
                 }
             }
 
             if (isStreamFinished) {
                 await streamingProcessor.onFinishStreaming(streamingProcessor.messageId, getMessage);
+                generationOwner?.detachStream(streamingProcessor);
                 streamingProcessor = null;
                 triggerAutoContinue(messageChunk, isImpersonate);
                 return Object.defineProperties(new String(getMessage), {
@@ -6864,7 +6877,7 @@ async function GenerateInternal(type, options = {}, dryRun = false) {
                     unblockGeneration(type);
                     return;
                 }
-                return Generate('normal', { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, depth, [LEGACY_MCP_GENERATION_CONTEXT]: legacyMcpContext }, dryRun);
+                return Generate('normal', { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, depth, [LEGACY_MCP_GENERATION_CONTEXT]: legacyMcpContext, ...(generationOwner ? { [GENERATION_OWNER]: generationOwner } : {}) }, dryRun);
             }
         }
 
@@ -6883,6 +6896,7 @@ async function GenerateInternal(type, options = {}, dryRun = false) {
             ? CHAT_COMMIT_REASON.MUTATION
             : CHAT_COMMIT_REASON.GENERATION_CHECKPOINT);
         unblockGeneration(type);
+        generationOwner?.detachStream(streamingProcessor);
         streamingProcessor = null;
 
         if (type !== 'quiet') {
@@ -6906,6 +6920,7 @@ async function GenerateInternal(type, options = {}, dryRun = false) {
 
         unblockGeneration(type);
         console.log(exception);
+        generationOwner?.detachStream(streamingProcessor);
         streamingProcessor = null;
         throw exception;
     }
@@ -7154,7 +7169,15 @@ async function pruneAgentPersistentStatesAfterDeletion(deletedStateIds, chatRef)
 /**
  * Stops the generation and any streaming if it is currently running.
  */
-export function stopGeneration() {
+export function stopGeneration(owner) {
+    if (owner instanceof ProvidedGeneration) {
+        const status = owner.stop();
+        if (status === 'accepted') {
+            hideStopButton();
+            eventSource.emit(event_types.GENERATION_STOPPED);
+        }
+        return status;
+    }
     let stopped = false;
     if (hasActiveAgentRun()) {
         void cancelActiveAgentRun().catch((error) => {
@@ -7429,7 +7452,7 @@ export function removeMacros(str) {
  * @param {boolean} [attachPendingFiles=true] When false, leave the webpage file draft unread and unsent.
  * @returns {Promise<any>} A promise that resolves to the message when it is inserted.
  */
-export async function sendMessageAsUser(messageText, messageBias, insertAt = null, compact = false, name = name1, avatar = user_avatar, commitReason = CHAT_COMMIT_REASON.MUTATION, attachPendingFiles = true) {
+export async function sendMessageAsUser(messageText, messageBias, insertAt = null, compact = false, name = name1, avatar = user_avatar, commitReason = CHAT_COMMIT_REASON.MUTATION, attachPendingFiles = true, providedSend = null) {
     messageText = getRegexedString(messageText, regex_placement.USER_INPUT);
 
     const message = {
@@ -7471,6 +7494,9 @@ export async function sendMessageAsUser(messageText, messageBias, insertAt = nul
             chat.splice(insertAt, 0, message);
             await saveChatConditional(commitReason);
             await eventSource.emit(event_types.MESSAGE_SENT, insertAt);
+            if (providedSend) {
+                noteProvidedSendAccepted(providedSend, message);
+            }
             await reloadCurrentChat();
         });
         await finalizeMessageContent(insertAt, event_types.USER_MESSAGE_RENDERED);
@@ -7481,6 +7507,9 @@ export async function sendMessageAsUser(messageText, messageBias, insertAt = nul
             await saveChatConditional(commitReason);
             chat_id = (chat.length - 1);
             await eventSource.emit(event_types.MESSAGE_SENT, chat_id);
+            if (providedSend) {
+                noteProvidedSendAccepted(providedSend, message);
+            }
             addOneMessage(message);
         });
         await finalizeMessageContent(chat_id, event_types.USER_MESSAGE_RENDERED);
@@ -7489,7 +7518,7 @@ export async function sendMessageAsUser(messageText, messageBias, insertAt = nul
     return message;
 }
 
-export function sendMessageAsUserAtProviderBarrier(messageText, messageBias, attachPendingFiles = true) {
+export function sendMessageAsUserAtProviderBarrier(messageText, messageBias, attachPendingFiles = true, providedSend = null) {
     return sendMessageAsUser(
         messageText,
         messageBias,
@@ -7499,6 +7528,7 @@ export function sendMessageAsUserAtProviderBarrier(messageText, messageBias, att
         user_avatar,
         CHAT_COMMIT_REASON.PROVIDER_BARRIER,
         attachPendingFiles,
+        providedSend,
     );
 }
 

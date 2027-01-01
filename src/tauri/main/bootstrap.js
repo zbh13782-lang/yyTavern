@@ -1,7 +1,7 @@
 import { installWindowLayout } from '../../scripts/util/window-layout.js';
 import { installWindowBackdrop } from '../../scripts/window-backdrop.js';
 import { installDrawerBar } from '../../scripts/drawer-bar.js';
-import { invoke } from '../../tauri-bridge.js';
+import { createChannel, invoke } from '../../tauri-bridge.js';
 import { eventSource, event_types } from '../../scripts/events.js';
 import { createTauriMainContext } from './context.js';
 import { createDownloadBridge } from './download-bridge.js';
@@ -415,7 +415,8 @@ export function bootstrapTauriMain() {
     runAfterTauriReady(() => import('./services/panel-runtime/install.js')
         .then(({ installPanelRuntime }) => installPanelRuntime()));
     if (hostPlatform() === 'macos') {
-        runAfterTauriReady(() => import('./services/yy-live/native-reader.js')
+        const nativeReaderStarted = readyPromise
+            .then(() => import('./services/yy-live/native-reader.js'))
             .then(({ startYyNativeReader }) => startYyNativeReader({
                 platform: 'macos',
                 invoke,
@@ -423,7 +424,25 @@ export function bootstrapTauriMain() {
             }))
             .catch((error) => {
                 console.error('[TauriTavern] Native reader:', error);
-            }));
+                return false;
+            });
+        eventSource.once(event_types.APP_READY, () => {
+            void nativeReaderStarted.then((started) => {
+                if (started === true) {
+                    return false;
+                }
+                return import('./services/yy-live/v2-page.js')
+                    .then(({ startYyV2Page }) => startYyV2Page({
+                        platform: 'macos',
+                        invoke,
+                        eventSource,
+                        channelFactory: createChannel,
+                    }))
+                    .catch((error) => {
+                        console.error('[TauriTavern] Native reader v2:', error);
+                    });
+            });
+        });
     }
 
     if (perfEnabled) {
