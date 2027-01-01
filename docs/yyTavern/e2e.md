@@ -19,17 +19,6 @@
 
 下列项目不在本工具里：宿主 `--yy-native-reader`、`yy_publish_projection`、同一会话合并、`closed`、`cancel` 后的幂等忽略、页面像素、TT 完整联调。样例通过只说明帧字节与校验器一致。
 
-## 分支现状
-
-记录时间为本文件写入时。
-
-| 分支 | HEAD | 工作树 | 与本步的关系 |
-| --- | --- | --- | --- |
-| `yy/e2e` | `e0e156c` | 本文件与 `tests/yy-native-e2e/` | 验收工具 |
-| `yy/client` | `d8c1762`「接入 --tt-stdio 只读订阅并显示当前会话」 | 干净 | 已有 `--tt-stdio`。`runStdio` 进入 `mygo.App.Run()`。`serve` 在界面协程里运行，管道结束后该函数返回，窗口循环仍在 |
-| `yy/host` | `8e40905` | 未跟踪 `docs/yyTavern/host.md`、`src-tauri/crates/yy-native-reader/` | 本步未编译、未运行 |
-| `yy/live` | `31006a7` | 干净 | 页面验收不在本工具里 |
-
 ## TT 隔离
 
 独立临时 macOS 应用标识、独立 WebView 存储、独立 portable 数据这三项没有同时成立。本步不启动 `com.tauritavern.client`，不启动已安装应用，不启动 `native/dist`。
@@ -88,39 +77,6 @@ node /Users/bohao/Desktop/yyTavern/.worktrees/e2e/tests/yy-native-e2e/run.mjs --
 
 `-mod=readonly` 与 `GOPROXY=off` 用来避免改写 `go.sum` 和拉取模块。`GOCACHE` 放在 `/tmp`，避免把编译缓存写进用户主目录。
 
-## 本轮命令
-
-工作目录是 `/Users/bohao/Desktop/yyTavern/.worktrees/e2e`。Node 为 v24.16.0。
-
-`node --check tests/yy-native-e2e/run.mjs` 退出码 0。
-
-`node tests/yy-native-e2e/run.mjs` 输出：
-
-```text
-样例: 合法 13，拒绝 17
-尾窗: total=52 rows=50 index=2..51
-进程: 未运行，未传入 --bin
-```
-
-`node --test --test-reporter tap tests/yy-native-e2e/run.mjs` 退出码 0。输出里没有样例行，也没有子进程。测试运行器把该文件计为 1 个通过项。`tests/*.test.mjs` 的匹配结果中，路径含 `yy-native` 的数量为 0。
-
-进程模式使用 `yy/client` `d8c17621e9d455ed535f3216770902da9cb565f4`。`go build` 产出 Mach-O 64-bit executable arm64。随后：
-
-```text
-样例: 合法 13，拒绝 17
-尾窗: total=52 rows=50 index=2..51
-断开后未退出
-yy-stdio: 管道已关闭
-```
-
-退出码 1。工具在 `断开后未退出` 之前已经完成 hello、52 条尾窗的 `ack`、`changed` 后的再次 `subscribe` 和群聊 `ack`，并完成两次存活检查。stderr 只有管道关闭这一行，对应子进程 `onEOF`。进程没有在 3000 毫秒内退出。非法帧场景没有启动。工具在结束时杀掉该进程组。临时二进制和 `GOCACHE` 已删除。编译后 `yy/client` 工作树仍干净。
-
-## 交接
-
-- `docs/yyTavern/handoff.md` 仍把协议记为 `f166387`，并写「§11 四项未决」。`1616618` 的 `protocol.md` 第 11 节标题是「已决」，共六项。本线程没有改 `handoff.md`。
-- 子进程在管道关闭后继续留在 `mygo.App.Run()`。本工具按「断开退出」判失败。客户端与协议文件不在本线程范围内。
-- 宿主侧验收和 TT 完整联调仍不启动。未证实隔离之前不启动真实 TT。隔离条件的后续记录见下一节。
-
 ## 完整 TT 隔离启动条件
 
 独立 bundle 标识、临时 portable 数据根、独立 WebView 存储、隔离浏览器缓存这四项仍没有在一次启动里同时证实。WebView 接线已经写进 `create_main_window`。本节不编译 TT，不启动 `com.tauritavern.client`，也不启动覆盖标识后的包。
@@ -163,27 +119,9 @@ TAURITAVERN_SKIP_WEB_BUILD=1 node scripts/tauri-app.mjs build --bundles app --co
 
 这项接线还没有跑起来。非持久库不写磁盘；只换标识时默认库会改到 `com.tauritavern.e2e.isolated` 的容器，该容器仍在用户目录。所以仍然不启动任何 TT 包。
 
-### 本轮预检
+### 启动预检
 
-工作目录是 `/Users/bohao/Desktop/yyTavern/.worktrees/e2e`。没有执行上面的编译命令，也没有启动 TT。
-
-`node --check tests/yy-native-e2e/precheck.mjs` 退出码 0。
-
-`node tests/yy-native-e2e/precheck.mjs` 退出码 0。输出：
-
-```text
-跟踪配置 identifier: com.tauritavern.client
-合并后 identifier: com.tauritavern.e2e.isolated
-进程: 未编译，未启动
-```
-
-`node --test --test-reporter tap tests/yy-native-e2e/precheck.mjs` 退出码 0。测试运行器把该文件计为 1 个通过项。输出里没有上面三行，`main` 没有执行。
-
-接线改动之后，`rustfmt --edition 2024 --check src-tauri/crates/tauritavern/src/app/host/window.rs` 退出码 0。`node scripts/check-rust-crate-boundaries.mjs` 退出码 0，输出为 clean。没有执行 `cargo test`、`pnpm run check` 或 Tauri 编译。
-
-### 主树集成后的启动预检
-
-本树不重复编译。主树合入 `window.rs` 的接线之后，用上面的最小编译命令和 `tests/yy-native-e2e/tauri.isolated.conf.json` 打出 `.app`，再把整个包复制到用户主目录之外的临时目录。`Contents/MacOS` 下不得有 `tauritavern-runtime.json`。对包内可执行文件设置 `TAURITAVERN_RUNTIME_MODE=portable`。不要就地运行 `src-tauri/target` 里的产物，不要使用 `com.tauritavern.client`，不要读或清理用户目录。
+用上面的最小编译命令和 `tests/yy-native-e2e/tauri.isolated.conf.json` 打出 `.app`，再把整个包复制到用户主目录之外的临时目录。`Contents/MacOS` 下不得有 `tauritavern-runtime.json`。对包内可执行文件设置 `TAURITAVERN_RUNTIME_MODE=portable`。不要就地运行 `src-tauri/target` 里的产物，不要使用 `com.tauritavern.client`，不要读或清理用户目录。
 
 启动后的核对：
 

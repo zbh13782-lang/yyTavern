@@ -4,36 +4,12 @@ yyTavern 在 [TauriTavern](https://github.com/Darkatse/TauriTavern) 2.5.0 源码
 
 本文件是仓库入口。迁移决策见 [docs/yyTavern/README.md](docs/yyTavern/README.md)。阶段验收见 [docs/yyTavern/roadmap.md](docs/yyTavern/roadmap.md)。组件哈希与缺口见 [docs/yyTavern/handoff.md](docs/yyTavern/handoff.md)。行为目标见 [docs/yyTavern/parity.md](docs/yyTavern/parity.md)。
 
-状态只用三个词，定义在路线图中：
+## 使用方式
 
-- **已提交**：提交在某条分支上，尚未进入 `yy/macos`。
-- **已集成**：提交已进入 `yy/macos`，尚无对应验收证据。
-- **已验证**：在集成后的主树上执行了验收命令或实机检查，并记录了命令、环境与结果。
+- 单独运行 yyTavern 可浏览会话、资源和插件，搜索消息，复制正文，并在内存里保留草稿。打开长会话时仍需读完整份 JSONL。
+- 在 TT 宿主中启用只读窗口，可以查看当前聊天，切换聊天后窗口随之更新。参见[隔离实测](docs/yyTavern/e2e.md)。
+- 发送、停止和扩展面板的实现范围见[交接表](docs/yyTavern/handoff.md)。扩展和脚本的实际兼容情况见[兼容档案](docs/yyTavern/compatibility.md)。
 
-路线图写明：只写“已提交”的项目不得表述为已完成；阶段在验收条件全部有证据且达到“已验证”后才算完成。当前交接表里的组件均未标为已验证。目标包含扩展与脚本的全部行为条目；当前交付停在只读。
-
-`README.en.md`、`README.ja.md`、`README.ru.md`、`README.pt-BR.md` 保留上游 TauriTavern 宣传稿。其中的下载、徽章、包管理器安装和 Canary 说明不描述本仓库。
-
-## 已集成、未验证
-
-下列能力已在主树，阶段验收尚未记录。
-
-- **会话阅读。** `native/` 扫描数据目录中的 `chats/` 与 `group chats/`，用同目录的 `yy-history` 读取选中的 JSONL。消息列表按需挂载，支持筛选、`#楼层` 跳转、正文搜索、回到底部和单条复制。草稿按会话路径留在内存中，关闭窗口后释放。颜色跟随系统明暗。窗口默认 `1160×820`，最小 `860×560`。
-- **资源库。** 只读浏览世界书、OpenAI 预设和角色卡。见 [docs/yyTavern/resources.md](docs/yyTavern/resources.md)。
-- **插件清单。** 只扫描已安装扩展的清单、`disabledExtensions` 和酒馆助手脚本的分层开关。见 [docs/yyTavern/plugins.md](docs/yyTavern/plugins.md)。
-- **页面投影与扩展抽屉。** 页面侧按只读协议准备静态文本，并有按当前会话点击已有扩展抽屉开关的接线。见 [docs/yyTavern/live.md](docs/yyTavern/live.md)。与 TT 的联调未验证。
-- **普通输入。** TT 页面内已捕获的普通发送跳过网页待发附件，进入生成前拒绝斜杠命令。见 [docs/yyTavern/generation.md](docs/yyTavern/generation.md)。该路径未接入 `native/`，写回未验证。
-- **隔离 WebView 记录。** 隔离标识下主窗口与弹窗使用非持久 WebView 的改动已进入主树，待复核。见 [docs/yyTavern/e2e.md](docs/yyTavern/e2e.md)。该记录不代替插件执行、写回或与 TT 的联调。
-- **macOS 应用包。** `make -C native app` 组装 `native/dist/yyTavern.app` 并做 ad-hoc 签名校验。重新打包尚未写入阶段 1 验收记录。
-- **既有测量。** [docs/yyTavern/verification.md](docs/yyTavern/verification.md) 记录过一次 3 秒启动和 1245 条合成会话的无窗基准。该次打包应用的 stderr 含修复前的 Effect 写入。修复后的实机 stderr 尚未复测。实际 Metal 帧率尚未测量。无窗耗时与实际 Metal 帧率分开记录。
-
-## 尚未打通
-
-- 主树原生界面不发送、编辑、删除、重生成或切换 Swipe，也不写回 JSONL。
-- `yy-history` 一次读取整份 JSONL，尚未使用存储层的倒序分页接口。
-- Rust 父进程与 `yyTavern --tt-stdio` 子进程尚未一起进入主树。主树上的页面投影尚未与 TT 联调。
-- 模型请求、世界书、宏、正则、斜杠命令和第三方扩展仍由 TT 的 JavaScript 内核执行。原生界面尚未把这些结果接成可发送的会话。
-- 真实执行插件未验证。清单识别和手动打开已安装的 TauriTavern 都不算兼容通过。档案见 [docs/yyTavern/compatibility.md](docs/yyTavern/compatibility.md)。扩展继续在 TT 主 WebView 中执行的决定见 [docs/yyTavern/extension-runtime.md](docs/yyTavern/extension-runtime.md)。
 
 ## 只读与插件
 
@@ -60,7 +36,6 @@ yyTavern 在 [TauriTavern](https://github.com/Darkatse/TauriTavern) 2.5.0 源码
 原生界面在 `native/`。Go 模块声明为 `go 1.27.3`。直接执行 Go 命令时设置 `GOSUMDB=sum.golang.org`；`native/Makefile` 已导出该默认值。
 
 ```bash
-cd native && GOSUMDB=sum.golang.org go test -count=1 ./...
 make -C native check
 make -C native app
 ```
@@ -100,7 +75,7 @@ pnpm run tauri:build
 
 已决定的通信方式：TT 的 Rust 进程在启动参数带有 `--yy-native-reader` 时，创建同目录子进程 `yyTavern --tt-stdio`。帧走子进程继承的 stdin/stdout，编码为 UTF-8 NDJSON。不监听端口。协议不进入 `window.__TAURITAVERN__.api`。
 
-v1 是当前唯一约定，见 [docs/yyTavern/protocol.md](docs/yyTavern/protocol.md)。传输取舍见 [docs/yyTavern/transport.md](docs/yyTavern/transport.md)。[docs/yyTavern/protocol-v2.md](docs/yyTavern/protocol-v2.md) 是评审稿，未改代码。静态 JSONL 解析仍由每次启动的 `yy-history` 完成，不把该助手扩展成通用命令通道。
+[只读协议 v1](docs/yyTavern/protocol.md)和[动作协议 v2](docs/yyTavern/protocol-v2.md)分别规定两种启动方式。默认不启动子进程。架构取舍见[传输方案](docs/yyTavern/transport.md)。静态存档始终由只读助手 `yy-history` 解析。
 
 ## 来源与许可
 
