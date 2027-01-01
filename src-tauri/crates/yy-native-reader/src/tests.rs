@@ -679,11 +679,12 @@ fn expect_closed(bad: impl FnOnce(&NativeReader, &mut Peer)) {
     let (reader, mut peer) = pair();
     handshake(&reader, &mut peer);
     bad(&reader, &mut peer);
+    // 观察到父端关闭下行管道（EOF）后，入站非法帧已经完成处理，再断言后续发布被拒绝。
+    peer.assert_eof();
     assert_eq!(
         reader.publish(Some(character("之后"))).unwrap_err(),
         ReaderError::Closed
     );
-    peer.assert_eof();
 }
 
 #[cfg(unix)]
@@ -714,6 +715,7 @@ fn malformed_ack_after_end_still_closes() {
         })
         .to_string(),
     );
+    peer.assert_eof();
     assert_eq!(
         reader.publish(Some(character("不再"))).unwrap_err(),
         ReaderError::Closed
