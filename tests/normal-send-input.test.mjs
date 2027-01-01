@@ -358,3 +358,61 @@ test('pending composer file is read only when the send owns the draft', async ()
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
+
+test('quiet, dry run, and tool recursion keep the provided generation stop owner', async () => {
+    const api = await importFresh();
+    const owner = new api.ProvidedGeneration();
+    const parentController = new AbortController();
+    const childController = new AbortController();
+    const stream = { stopped: 0, onStopStreaming() { this.stopped += 1; } };
+    let stopStatus;
+    await api.withGeneration('normal', { [api.GENERATION_OWNER]: owner }, false, async (active) => {
+        assert.equal(active, owner);
+        active.attachController(parentController);
+        await api.withGeneration('quiet', {}, false, async (quietOwner) => {
+            assert.equal(quietOwner, null);
+            assert.equal(api.generationBusy(), true);
+        });
+        await api.withGeneration('normal', {}, true, async (dryOwner) => {
+            assert.equal(dryOwner, null);
+        });
+        await api.withGeneration('normal', { [api.GENERATION_OWNER]: owner }, false, async (recursive) => {
+            assert.equal(recursive, owner);
+            recursive.attachController(childController);
+            recursive.attachStream(stream);
+            stopStatus = owner.stop();
+        });
+    });
+    assert.equal(stopStatus, 'accepted');
+    assert.equal(childController.signal.aborted, true);
+    assert.equal(parentController.signal.aborted, false);
+    assert.equal(stream.stopped, 1);
+    assert.equal(api.generationBusy(), false);
+    assert.equal(owner.stop(), 'unavailable');
+});
+
+test('an independent user-level generation revokes an older provided stop owner', async () => {
+    const api = await importFresh();
+    const owner = new api.ProvidedGeneration();
+    const oldController = new AbortController();
+    const newController = new AbortController();
+    let releaseNew;
+    const newDone = new Promise((resolve) => {
+        releaseNew = resolve;
+    });
+    let oldStatus;
+    await api.withGeneration('normal', { [api.GENERATION_OWNER]: owner }, false, async (active) => {
+        active.attachController(oldController);
+        const independent = api.withGeneration('normal', {}, false, async () => {
+            await newDone;
+        });
+        await Promise.resolve();
+        oldStatus = owner.stop();
+        assert.equal(api.generationBusy(), true);
+        releaseNew();
+        await independent;
+    });
+    assert.equal(oldStatus, 'generation');
+    assert.equal(oldController.signal.aborted, false);
+    assert.equal(newController.signal.aborted, false);
+});

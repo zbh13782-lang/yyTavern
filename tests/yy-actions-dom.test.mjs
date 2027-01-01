@@ -18,6 +18,7 @@ const PAGE = `<!doctype html>
 <button type="button" class="drawer-opener" data-target="extensions-settings-button">Extensions</button>
 <script type="module">
 import { createYyV2ActionRunner } from '/src/tauri/main/services/yy-live/actions.js';
+import { withGeneration } from '/src/scripts/tauri/generation/normal-send-input.js';
 import { getTopLevelDrawerPanel, isTopLevelDrawerOpen, setTopLevelDrawerOpen } from '/src/scripts/drawers.js';
 
 const harness = { ready: false, clicks: 0, reads: 0, opened: 0, presents: 0, clicksAtPresent: null, generates: 0, fileReads: 0, switchOnPresent: false };
@@ -57,10 +58,13 @@ const runner = createYyV2ActionRunner({
             };
         }
     },
-    generate: async () => {
+    generate: async (type, options) => {
         harness.generates += 1;
+        await withGeneration(type, options, false, async (owner) => {
+            owner?.attachController(new AbortController());
+        });
     },
-    stopGeneration() {},
+    stopGeneration: owner => owner ? owner.stop() : false,
 });
 window.harness = harness;
 window.run = (action) => runner.run(action);

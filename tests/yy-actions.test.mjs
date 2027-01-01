@@ -4,19 +4,22 @@ import { createYyV2ActionRunner } from '../src/tauri/main/services/yy-live/actio
 import { startYyNativeReader } from '../src/tauri/main/services/yy-live/native-reader.js';
 import {
     ChatChangedBeforeSendError,
-    advanceGenerationEpoch,
     createProvidedNormalSend,
+    generationBusy,
     noteProvidedSendAccepted,
     readNormalSendInput,
-    recordProvidedGenerationEpoch,
+    withGeneration,
 } from '../src/scripts/tauri/generation/normal-send-input.js';
 
 function characterState(avatar = '角色甲.png', chat = '会话甲', thisChid = 0) {
+    const characters = Array.from({ length: thisChid + 1 }, (_, index) => (
+        index === thisChid ? { avatar, chat } : { avatar: `占位${index}.png`, chat: `占位${index}` }
+    ));
     return {
         selectedGroup: null,
         groups: [],
         thisChid,
-        characters: [{ avatar, chat }],
+        characters,
         chat: [],
     };
 }
@@ -44,10 +47,20 @@ function stopAction(actionId, generation, target = characterTarget) {
 
 function acceptSend(type, options) {
     const provided = readNormalSendInput(options);
-    const epoch = advanceGenerationEpoch();
-    recordProvidedGenerationEpoch(provided, epoch);
     noteProvidedSendAccepted(provided, { mes: provided.text });
     return { type, provided };
+}
+
+function flushGeneration() {
+    return new Promise(resolve => setImmediate(resolve));
+}
+
+function deferred() {
+    let resolve;
+    const promise = new Promise((done) => {
+        resolve = done;
+    });
+    return { promise, resolve };
 }
 
 function runnerFor(readSession, generate, extras = {}) {
@@ -55,8 +68,16 @@ function runnerFor(readSession, generate, extras = {}) {
         readSession,
         generate,
         present: async () => {},
-        stopGeneration() {},
+        stopGeneration: owner => owner.stop(),
         ...extras,
+    });
+}
+
+function trackedGenerate(run) {
+    return (type, options) => withGeneration(type, options, false, async (owner) => {
+        const controller = new AbortController();
+        owner?.attachController(controller);
+        return await run({ type, options, owner, controller });
     });
 }
 
@@ -103,26 +124,23 @@ test('v1 reader does not bind v2 actions', async () => {
 
 test('send uses thisChid and accepts only its own provided send', async () => {
     const calls = [];
-    let release;
-    let started;
-    const startedPromise = new Promise((resolve) => {
-        started = resolve;
-    });
-    const runner = runnerFor(async () => characterState(), (type, options) => {
+    const release = deferred();
+    const started = deferred();
+    const runner = runnerFor(async () => characterState('角色甲.png', '会话甲', 7), trackedGenerate(async ({ type, options }) => {
         calls.push(readNormalSendInput(options));
-        started();
-        return new Promise((resolve) => {
-            release = () => {
+        started.resolve();
+        return await new Promise((done) => {
+            release.promise.then(() => {
                 acceptSend(type, options);
-                resolve();
-            };
+                done();
+            });
         });
-    });
+    }));
     const pending = runner.run(sendAction('s1', '合成一句甲'));
-    await startedPromise;
+    await started.promise;
     const other = createProvidedNormalSend({
         text: '另一句',
-        identity: { characterId: 0, chatId: '会话甲' },
+        identity: { characterId: 7, chatId: '会话甲' },
     });
     noteProvidedSendAccepted(other, { mes: '另一句' });
     let settled = false;
@@ -132,11 +150,11 @@ test('send uses thisChid and accepts only its own provided send', async () => {
     await Promise.resolve();
     assert.equal(settled, false);
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].identity.characterId, '0');
+    assert.equal(calls[0].identity.characterId, '7');
     assert.equal(calls[0].identity.groupId, null);
     assert.equal(calls[0].identity.chatId, '会话甲');
     assert.equal(calls[0].text, '合成一句甲');
-    release();
+    release.resolve();
     const receipt = await pending;
     assert.deepEqual(receipt, { actionId: 's1', status: 'accepted', generation: 1 });
     assert.equal(JSON.stringify(receipt).includes('合成一句甲'), false);
@@ -147,15 +165,35 @@ test('a different provided send ending the call is unavailable', async () => {
         text: '另一句',
         identity: { characterId: 0, chatId: '会话甲' },
     });
-    const runner = runnerFor(async () => characterState(), () => {
+    const runner = runnerFor(async () => characterState(), trackedGenerate(() => {
         noteProvidedSendAccepted(other, { mes: '另一句' });
-    });
+    }));
     const receipt = await runner.run(sendAction('s-other', '合成一句乙'));
     assert.deepEqual(receipt, { actionId: 's-other', status: 'rejected', reason: 'unavailable' });
     assert.equal(JSON.stringify(receipt).includes('合成一句乙'), false);
 });
 
-test('send rejects commands, empty text, stale targets, and unknown fields', async () => {
+test('send rejects commands, empty text, and unknown fields after identity', async () => {
+    let reads = 0;
+    let generates = 0;
+    const runner = runnerFor(async () => {
+        reads += 1;
+        return characterState();
+    }, () => {
+        generates += 1;
+    });
+    const command = await runner.run(sendAction('cmd', '  /send'));
+    const empty = await runner.run(sendAction('empty', ''));
+    const extra = await runner.run({ ...sendAction('file', '你好'), file: 'a.png' });
+    assert.deepEqual(command, { actionId: 'cmd', status: 'rejected', reason: 'command' });
+    assert.deepEqual(empty, { actionId: 'empty', status: 'rejected', reason: 'unavailable' });
+    assert.deepEqual(extra, { actionId: 'file', discarded: true });
+    assert.equal(extra.status, undefined);
+    assert.equal(generates, 0);
+    assert.equal(reads, 2);
+});
+
+test('stale identity is rejected before empty and slash checks', async () => {
     let reads = 0;
     let generates = 0;
     const runner = runnerFor(async () => {
@@ -164,24 +202,21 @@ test('send rejects commands, empty text, stale targets, and unknown fields', asy
     }, () => {
         generates += 1;
     });
-    const command = await runner.run(sendAction('cmd', '  /send'));
-    const empty = await runner.run(sendAction('empty', ''));
     const stale = await runner.run(sendAction('stale', '你好'));
-    const extra = await runner.run({ ...sendAction('file', '你好'), file: 'a.png' });
+    const staleEmpty = await runner.run(sendAction('stale-empty', ''));
+    const staleCommand = await runner.run(sendAction('stale-command', '/send'));
     const group = await runner.run(sendAction('group', '你好', groupTarget));
-    assert.deepEqual(command, { actionId: 'cmd', status: 'rejected', reason: 'command' });
-    assert.deepEqual(empty, { actionId: 'empty', status: 'rejected', reason: 'unavailable' });
     assert.deepEqual(stale, { actionId: 'stale', status: 'rejected', reason: 'identity' });
-    assert.deepEqual(extra, { actionId: 'file', discarded: true });
-    assert.equal(extra.status, undefined);
+    assert.deepEqual(staleEmpty, { actionId: 'stale-empty', status: 'rejected', reason: 'identity' });
+    assert.deepEqual(staleCommand, { actionId: 'stale-command', status: 'rejected', reason: 'identity' });
     assert.deepEqual(group, { actionId: 'group', status: 'rejected', reason: 'identity' });
     assert.equal(generates, 0);
-    assert.equal(reads, 2);
+    assert.equal(reads, 4);
 });
 
 test('whitespace is sent and a failed send consumes its generation', async () => {
     let attempt = 0;
-    const runner = runnerFor(async () => characterState(), (type, options) => {
+    const runner = runnerFor(async () => characterState(), trackedGenerate(({ type, options }) => {
         attempt += 1;
         const provided = readNormalSendInput(options);
         if (attempt === 2) {
@@ -192,9 +227,11 @@ test('whitespace is sent and a failed send consumes its generation', async () =>
             });
         }
         acceptSend(type, options);
-    });
+    }));
     const blank = await runner.run(sendAction('blank', '   '));
+    await flushGeneration();
     const failed = await runner.run(sendAction('fail', '第二句'));
+    await flushGeneration();
     const accepted = await runner.run(sendAction('ok', '第三句'));
     assert.equal(blank.status, 'accepted');
     assert.equal(blank.generation, 1);
@@ -205,55 +242,118 @@ test('whitespace is sent and a failed send consumes its generation', async () =>
 
 test('a repeated actionId does not call Generate again', async () => {
     let calls = 0;
-    let release;
-    let started;
-    const startedPromise = new Promise((resolve) => {
-        started = resolve;
-    });
-    const runner = runnerFor(async () => characterState(), (type, options) => {
+    const release = deferred();
+    const started = deferred();
+    const runner = runnerFor(async () => characterState(), trackedGenerate(({ type, options }) => {
         calls += 1;
-        started();
-        return new Promise((resolve) => {
-            release = () => {
+        started.resolve();
+        return new Promise((done) => {
+            release.promise.then(() => {
                 acceptSend(type, options);
-                resolve();
-            };
+                done();
+            });
         });
-    });
+    }));
     const action = sendAction('same', '只一次');
     const first = runner.run(action);
     const second = await runner.run(action);
-    await startedPromise;
+    await started.promise;
     assert.deepEqual(second, { actionId: 'same', suppressed: true });
     assert.equal(second.status, undefined);
     assert.equal(calls, 1);
-    release();
+    release.resolve();
     const receipt = await first;
     const third = await runner.run(action);
     assert.deepEqual(third, receipt);
     assert.equal(calls, 1);
 });
 
-test('stop calls stopGeneration once for the current epoch only', async () => {
+test('parallel send rejects another actionId and keeps a repeated actionId from resending', async () => {
+    let calls = 0;
+    const release = deferred();
+    const started = deferred();
+    const finished = deferred();
+    const runner = runnerFor(async () => characterState(), trackedGenerate(async ({ type, options }) => {
+        calls += 1;
+        started.resolve();
+        acceptSend(type, options);
+        await release.promise;
+        await withGeneration('quiet', {}, false, async () => {});
+        finished.resolve();
+    }));
+    const first = runner.run(sendAction('s1', '只送一句'));
+    await started.promise;
+    const accepted = await first;
+    assert.deepEqual(accepted, { actionId: 's1', status: 'accepted', generation: 1 });
+    assert.equal(generationBusy(), true);
+    const parallel = await runner.run(sendAction('s2', '并行一句'));
+    const replay = await runner.run(sendAction('s1', '只送一句'));
+    assert.deepEqual(parallel, { actionId: 's2', status: 'rejected', reason: 'unavailable' });
+    assert.deepEqual(replay, accepted);
+    assert.equal(calls, 1);
+    release.resolve();
+    await finished.promise;
+    await flushGeneration();
+    assert.equal(generationBusy(), false);
+    const after = runner.run(sendAction('s3', '下一句'));
+    const receipt = await after;
+    assert.equal(receipt.status, 'accepted');
+    assert.equal(receipt.generation, 2);
+});
+
+test('stop stops the current generation once', async () => {
     const stops = [];
-    const runner = runnerFor(async () => characterState(), acceptSend, {
-        stopGeneration() {
-            stops.push('stop');
+    const release = deferred();
+    const oldStream = { stopped: 0, onStopStreaming() { this.stopped += 1; } };
+    const runner = runnerFor(async () => characterState(), trackedGenerate(async ({ type, options, owner, controller }) => {
+        owner.attachStream(oldStream);
+        acceptSend(type, options);
+        await release.promise;
+        assert.equal(controller.signal.aborted, true);
+    }), {
+        stopGeneration(owner) {
+            stops.push(owner);
+            return owner.stop();
         },
     });
-    const sent = await runner.run(sendAction('s', '要停的一句'));
+    const pending = runner.run(sendAction('s', '要停的一句'));
+    const sent = await pending;
     const unknown = await runner.run(stopAction('missing', 9));
     const first = await runner.run(stopAction('t1', sent.generation));
     const again = await runner.run(stopAction('t2', sent.generation));
     const replay = await runner.run(stopAction('t1', sent.generation));
-    advanceGenerationEpoch();
-    const replaced = await runner.run(stopAction('t3', sent.generation));
     assert.deepEqual(unknown, { actionId: 'missing', status: 'rejected', reason: 'unavailable', generation: 9 });
     assert.deepEqual(first, { actionId: 't1', status: 'accepted', generation: sent.generation });
     assert.deepEqual(again, { actionId: 't2', status: 'accepted', generation: sent.generation });
     assert.deepEqual(replay, first);
+    assert.equal(stops.length, 1);
+    assert.equal(oldStream.stopped, 1);
+    release.resolve();
+});
+
+test('an old stop never cancels an independent request', async () => {
+    const release = deferred();
+    let oldController;
+    const runner = runnerFor(async () => characterState(), trackedGenerate(async ({ type, options, controller }) => {
+        oldController = controller;
+        acceptSend(type, options);
+        await release.promise;
+    }));
+    const sent = await runner.run(sendAction('s', '旧的一句'));
+    const newController = new AbortController();
+    const newRelease = deferred();
+    const newGeneration = withGeneration('normal', {}, false, async () => {
+        await newRelease.promise;
+    });
+    await Promise.resolve();
+    const replaced = await runner.run(stopAction('t3', sent.generation));
     assert.deepEqual(replaced, { actionId: 't3', status: 'rejected', reason: 'generation', generation: sent.generation });
-    assert.deepEqual(stops, ['stop']);
+    assert.equal(newController.signal.aborted, false);
+    assert.equal(oldController.signal.aborted, false);
+    release.resolve();
+    newRelease.resolve();
+    await newGeneration;
+    await flushGeneration();
 });
 
 test('group send and stop are unavailable after the target matches', async () => {

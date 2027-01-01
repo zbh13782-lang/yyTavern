@@ -2,9 +2,10 @@ import {
     ChatChangedBeforeSendError,
     NORMAL_SEND_INPUT,
     createProvidedNormalSend,
-    currentGenerationEpoch,
+    GENERATION_OWNER,
+    ProvidedGeneration,
+    generationBusy,
     isChatInputSlashCommand,
-    providedGenerationEpoch,
     watchProvidedSendAcceptance,
 } from '../../../../scripts/tauri/generation/normal-send-input.js';
 import { openCurrentExtensionsDrawer, requireCurrentChat } from './native-reader.js';
@@ -79,7 +80,7 @@ function failure(actionId, error) {
  *   readSession?: () => Promise<unknown>,
  *   present?: () => Promise<unknown>|unknown,
  *   generate?: (type: string, options: object) => Promise<unknown>|unknown,
- *   stopGeneration?: () => void,
+ *   stopGeneration?: (owner: ProvidedGeneration) => string,
  *   document?: Document,
  * }} deps
  */
@@ -94,6 +95,7 @@ export function createYyV2ActionRunner({
     const inflight = new Set();
     const acceptedGenerations = new Map();
     let nextGeneration = 1;
+    let sending = false;
 
     function allocateGeneration() {
         if (!Number.isSafeInteger(nextGeneration)) {
@@ -131,14 +133,6 @@ export function createYyV2ActionRunner({
         return { actionId, action };
     }
 
-    async function loadChat(target, actionId) {
-        try {
-            return await requireCurrentChat(target, { readSession });
-        } catch (error) {
-            return { receipt: failure(actionId, error) };
-        }
-    }
-
     async function executeOpen(action, actionId) {
         const drawerOptions = { readSession, document };
         try {
@@ -163,87 +157,79 @@ export function createYyV2ActionRunner({
     }
 
     async function executeSend(action, actionId) {
-        if (action.text === '') {
-            return rejected(actionId, 'unavailable');
+        const reserved = !sending && !generationBusy();
+        if (reserved) {
+            sending = true;
         }
-        if (isChatInputSlashCommand(action.text)) {
-            return rejected(actionId, 'command');
-        }
-        const chat = await loadChat(action.target, actionId);
-        if (chat.receipt) {
-            return chat.receipt;
-        }
-        if (chat.target.kind === 'group') {
-            return rejected(actionId, 'unavailable');
-        }
-        if (typeof generate !== 'function') {
-            return rejected(actionId, 'unavailable');
-        }
-        let provided;
-        try {
-            provided = createProvidedNormalSend({ text: action.text, identity: chat.sendIdentity });
-        } catch (error) {
-            if (error instanceof ChatChangedBeforeSendError) {
-                return rejected(actionId, 'identity');
-            }
-            return rejected(actionId, 'unavailable');
-        }
-        const generation = allocateGeneration();
         const gate = createGate();
-        watchProvidedSendAcceptance(provided, () => {
-            acceptedGenerations.set(generation, {
-                epoch: providedGenerationEpoch(provided),
-                stopped: false,
-            });
-            gate.settle({ actionId, status: 'accepted', generation });
-        });
-        const finished = Promise.resolve()
-            .then(() => generate('normal', { [NORMAL_SEND_INPUT]: provided }))
-            .then(() => {
+        async function send() {
+            try {
+                await requireCurrentChat(action.target, { readSession }, async chat => {
+                    if (!reserved || generationBusy() || chat.target.kind === 'group' || action.text === '' || typeof generate !== 'function') {
+                        gate.settle(rejected(actionId, 'unavailable'));
+                        return;
+                    }
+                    if (isChatInputSlashCommand(action.text)) {
+                        gate.settle(rejected(actionId, 'command'));
+                        return;
+                    }
+                    const provided = createProvidedNormalSend({ text: action.text, identity: chat.sendIdentity });
+                    const generation = allocateGeneration();
+                    const owner = new ProvidedGeneration();
+                    watchProvidedSendAcceptance(provided, () => {
+                        acceptedGenerations.set(generation, { owner, target: chat.target, stopped: false });
+                        gate.settle({ actionId, status: 'accepted', generation });
+                    });
+                    await generate('normal', { [NORMAL_SEND_INPUT]: provided, [GENERATION_OWNER]: owner });
+                });
                 gate.settle(rejected(actionId, 'unavailable'));
-            })
-            .catch((error) => {
-                if (gate.settled) {
-                    return;
+            } catch (error) {
+                if (!gate.settled) {
+                    if (error instanceof ChatChangedBeforeSendError) {
+                        gate.settle(rejected(actionId, 'identity'));
+                    } else if (['invalid-target', 'unreadable', 'absent', 'mismatch'].includes(error?.code)) {
+                        gate.settle(failure(actionId, error));
+                    } else {
+                        gate.settle(rejected(actionId, 'unavailable'));
+                    }
                 }
-                const reason = error instanceof ChatChangedBeforeSendError ? 'identity' : 'unavailable';
-                gate.settle(rejected(actionId, reason));
-            });
-        try {
-            return await gate.promise;
-        } finally {
-            void finished;
+            } finally {
+                if (reserved) {
+                    sending = false;
+                }
+            }
         }
+        void send();
+        return gate.promise;
     }
 
     async function executeStop(action, actionId) {
         const generation = action.generation;
-        const chat = await loadChat(action.target, actionId);
-        if (chat.receipt) {
-            if (chat.receipt.discarded) {
-                return chat.receipt;
-            }
-            return rejected(actionId, chat.receipt.reason, generation);
+        try {
+            return await requireCurrentChat(action.target, { readSession }, ({ target }) => {
+                const entry = acceptedGenerations.get(generation);
+                if (target.kind === 'group' || !entry) {
+                    return rejected(actionId, 'unavailable', generation);
+                }
+                if (entry.target.id !== target.id || entry.target.chatId !== target.chatId) {
+                    return rejected(actionId, 'identity', generation);
+                }
+                if (!entry.stopped) {
+                    if (typeof stopGeneration !== 'function') {
+                        return rejected(actionId, 'unavailable', generation);
+                    }
+                    const status = stopGeneration(entry.owner);
+                    if (status !== 'accepted') {
+                        return rejected(actionId, status === 'generation' ? status : 'unavailable', generation);
+                    }
+                    entry.stopped = true;
+                }
+                return { actionId, status: 'accepted', generation };
+            });
+        } catch (error) {
+            const receipt = failure(actionId, error);
+            return receipt.discarded ? receipt : rejected(actionId, receipt.reason, generation);
         }
-        if (chat.target.kind === 'group') {
-            return rejected(actionId, 'unavailable', generation);
-        }
-        const entry = acceptedGenerations.get(generation);
-        if (!entry) {
-            return rejected(actionId, 'unavailable', generation);
-        }
-        if (entry.epoch !== currentGenerationEpoch()) {
-            return rejected(actionId, 'generation', generation);
-        }
-        if (entry.stopped) {
-            return { actionId, status: 'accepted', generation };
-        }
-        if (typeof stopGeneration !== 'function') {
-            return rejected(actionId, 'unavailable', generation);
-        }
-        stopGeneration();
-        entry.stopped = true;
-        return { actionId, status: 'accepted', generation };
     }
 
     async function execute(action, actionId) {

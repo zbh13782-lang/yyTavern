@@ -23,10 +23,10 @@ v1 的 `startYyNativeReader` 只调用 `yy_native_reader_enabled` 与 `yy_publis
 | 在途 `actionId` | 动作模块 | 同一 `actionId` 还在执行时，不第二次调用 `Generate`、抽屉或 `stopGeneration`。`run` 返回 `{ actionId, suppressed: true }`，没有 `status`。宿主不把这一返回写成结果帧 |
 | 已完成 `actionId` | 动作模块 | 再次送到时不执行，把原回执再给出。原回执不含 `text` |
 | `generation` | 动作模块 | 校验通过、即将调用 `Generate` 时分配的正安全整数，从 1 起。只出现在 `accepted` 的 `send` 回执里。该次发送最终被拒绝时，号码不出现在回执，计数仍消耗 |
-| `epoch` | `normal-send-input.js` | `GenerateInternal` 每次经过 `abortController` 赋值点都 `advanceGenerationEpoch()`。存在已捕获发送时，把这一代次记在该对象上。网页后续 `Generate`、quiet、工具递归同样推进。超出安全整数时抛错，不回绕 |
-| 已停止的 `generation` | 动作模块 | 同一已接受号码在当前 `epoch` 上只调用一次 `stopGeneration()` |
+| 生成归属 | `normal-send-input.js` | 每次 `Generate` 经 `withGeneration` 计入忙碌。用户级 `normal` 等调用清空当前归属；带 `GENERATION_OWNER` 的工具递归共享该 `ProvidedGeneration`；`quiet` 与 dry run 不改变当前归属。归属把实际创建的 `abortController` 与流处理器绑定到该对象，工具递归更新绑定，quiet 与 dry run 不更新 |
+| 已停止的 `generation` | 动作模块 | 同一已接受号码只调用一次 `stopGeneration(owner)`。`stopGeneration` 对 `ProvidedGeneration` 核对归属，接受后 abort 其控制器与流；无参数时保留网页取消路径 |
 
-`epoch` 与快照上的 `epoch` 是两个数。快照 `epoch` 由父进程在入页前核销。页面停止看的是生成代次。
+快照上的 `epoch` 由父进程在入页前核销，页面停止看生成归属。`send` 的 `accepted` 返回后，生成链继续运行时 `generationBusy()` 与动作模块的发送占用保持为真，直到该次 `Generate` 退出。另一 `actionId` 的 `send` 回 `unavailable`；同号重放回原回执，不再次进入 `Generate`。
 
 ## 3. 回执
 
@@ -49,16 +49,17 @@ v1 的 `startYyNativeReader` 只调用 `yy_native_reader_enabled` 与 `yy_publis
 | `openExtensions` | `present` 之后第二次复核失败 | `identity`。不点击。主窗口可能已经显示 |
 | `openExtensions` | 找不到 `.drawer-opener[data-target="extensions-settings-button"]` | `unavailable` |
 | `openExtensions` | 群目标且复核通过 | 按同一打开路径执行 |
-| `send` | `text` 为空字符串 | `unavailable`。不调用 `Generate` |
-| `send` | `isChatInputSlashCommand(text)` 为真，含 trim 后才以 `/` 开头 | `command`。发生在 `createProvidedNormalSend` 之前 |
+| `send` | 投影目标与当前会话一致，但已有生成或另一次 `send` 在途 | `unavailable`。不调用 `Generate` |
+| `send` | 身份复核通过后 `text` 为空字符串 | `unavailable`。不调用 `Generate` |
+| `send` | 身份复核通过后 `isChatInputSlashCommand(text)` 为真，含 trim 后才以 `/` 开头 | `command`。发生在 `createProvidedNormalSend` 之前 |
 | `send` | 目标是群 | `unavailable`。身份不一致时先回 `identity` |
 | `send` | `Generate` 在通知前抛出 `ChatChangedBeforeSendError` | `identity` |
 | `send` | `Generate` 在通知前以其他错误结束，或正常结束仍无通知 | `unavailable`。只含 bias 的 `sendSystemMessage` 与 `send_if_empty` 分支都不发通知 |
 | `send` | 仅空白、且不是斜杠 | 可创建已捕获发送。空字符串才是上面的 `unavailable` |
 | `stop` | 该 `generation` 从未 `accepted` | `unavailable`。不调用 `stopGeneration` |
-| `stop` | 已 `accepted`，记录的 `epoch` 不等于 `currentGenerationEpoch()` | `generation`。不调用 `stopGeneration` |
-| `stop` | 已 `accepted` 且 `epoch` 仍是当前，这一号码尚未停过 | 调用一次 `stopGeneration()`，回 `accepted` |
-| `stop` | 同一号码在当前 `epoch` 上再次停止 | `accepted`，不再调用 |
+| `stop` | 已 `accepted`，但归属已被独立用户级生成替换 | `generation`。不调用 `stopGeneration`，不取消新请求 |
+| `stop` | 已 `accepted`，归属仍是当前且生成链仍在运行，这一号码尚未停过 | 调用一次 `stopGeneration(owner)`，回 `accepted`。工具递归与同次内部延续保持归属，`quiet` 与 dry run 不改变归属 |
+| `stop` | 同一号码再次停止 | `accepted`，不再调用 |
 | `stop` | 目标是群且与当前会话一致 | `unavailable`。不一致时先回 `identity` |
 
 `openExtensions` 的 `accepted` 表示第二次复核已通过并且已经点击开关。第一次复核通过不写成 `accepted`。
@@ -73,9 +74,9 @@ v1 的 `startYyNativeReader` 只调用 `yy_native_reader_enabled` 与 `yy_publis
 2. 调用注入的 `present`。生产环境由宿主在这一段显示主窗口。
 3. 默认 `open: true` 再复核并点击。`doDrawerOpenClick` 未导出；抽屉已打开或带 `resizing` 时该点击的既有处理直接返回。重复帧因此保持打开。
 
-`send` 在同一 JavaScript 上下文调用 `createProvidedNormalSend({ text, identity })`，再调用注入的 `Generate('normal', { [NORMAL_SEND_INPUT]: provided })`。`attachPendingFiles` 仍由 `resolveNormalSendUserText` 对已捕获文本返回 `false`。不清 `#send_textarea`，不读 `#file_form_input`。
+身份复核使用 `requireCurrentChat` 的回调，复核通过后在回调内检查忙碌、群目标、空串与斜杠，再以复核对应的 `thisChid` 与投影 `chatId` 调用 `createProvidedNormalSend({ text, identity })`，并注入 `Generate('normal', { [NORMAL_SEND_INPUT]: provided, [GENERATION_OWNER]: owner })`。`attachPendingFiles` 仍由 `resolveNormalSendUserText` 对已捕获文本返回 `false`。不清 `#send_textarea`，不读 `#file_form_input`。
 
-`stop` 只在第 4 节的那一种情况下调用注入的 `stopGeneration`。该函数 abort 的是全局 `abortController`。代次不符时不能调用，否则会打断后一次生成。
+`stop` 只在第 4 节的情况下调用注入的 `stopGeneration(owner)`。`src/script.js` 的 `stopGeneration` 对 `ProvidedGeneration` 委托该对象核对归属并 abort 其绑定的控制器与流，无参数调用保留网页取消全局 `abortController`、流处理器、Agent 运行与 `GENERATION_STOPPED` 的既有语义。归属已被替换时不能调用，否则会打断后一次生成。
 
 ## 6. 身份
 
@@ -95,15 +96,16 @@ v1 的 `startYyNativeReader` 只调用 `yy_native_reader_enabled` 与 `yy_publis
 
 ## 8. 验证
 
-`tests/yy-actions.test.mjs` 在 Node 中加载动作模块、`normal-send-input.js` 与 `startYyNativeReader`。`generate` 由测试注入，并在注入函数里调用与 `script.js` 相同的 `advanceGenerationEpoch`、`recordProvidedGenerationEpoch`、`noteProvidedSendAccepted`。覆盖：斜杠 `command`、空串 `unavailable`、群 `send` / `stop` 的 `unavailable`、陈旧目标 `identity`、未声明字段不执行、重复 `actionId` 不第二次 `Generate`、通知只对自己的已捕获对象回 `accepted`、`ChatChangedBeforeSendError` 为 `identity`、没有通知为 `unavailable`、当前代次 `stop` 只调用一次、推进 `epoch` 后旧号码为 `generation`、同一号码再次 `stop` 为 `accepted` 且不再调用、未知号码为 `unavailable`。另断言 `startYyNativeReader` 的 `invoke` 记录里没有 `yy_v2_bind`。
+`tests/yy-actions.test.mjs` 在 Node 中加载动作模块、`normal-send-input.js` 与 `startYyNativeReader`。`generate` 注入真实的 `withGeneration` 与 `ProvidedGeneration`，`stopGeneration` 调用该对象的 `stop()`。覆盖：斜杠 `command`、空串 `unavailable`、群 `send` / `stop` 的 `unavailable`、陈旧目标先于空串与斜杠回 `identity`、未声明字段不执行、`accepted` 后生成链未退出时另一 `actionId` 为 `unavailable` 且同号不重送、通知只对自己的已捕获对象回 `accepted`、`ChatChangedBeforeSendError` 为 `identity`、没有通知为 `unavailable`、当前归属下 `stop` 只调用一次并停止流、独立新生成后旧 `stop` 为 `generation` 且不取消新请求、同一号码再次 `stop` 为 `accepted` 且不再调用、未知号码为 `unavailable`。另断言 `startYyNativeReader` 的 `invoke` 记录里没有 `yy_v2_bind`。
 
-`tests/yy-actions-dom.test.mjs` 在本机已安装的 Chromium 中加载真实的 `openCurrentExtensionsDrawer` 与动作模块。第一次复核点击数为 0；`present` 期间会话变化则第二次为 `identity` 且抽屉仍关；成功路径打开抽屉；再执行仍打开。`send` 期间 `#file_form_input.files` 的读取次数为 0，`#send_textarea` 的草稿保持原文字。
+`tests/normal-send-input.test.mjs` 覆盖 `withGeneration` 的 `quiet`、dry run 与工具递归归属，以及 `generationBusy()`。`tests/yy-actions-dom.test.mjs` 在本机已安装的 Chromium 中加载真实的 `openCurrentExtensionsDrawer`、动作模块与 `withGeneration`。第一次复核点击数为 0；`present` 期间会话变化则第二次为 `identity` 且抽屉仍关；成功路径打开抽屉；再执行仍打开。`send` 期间 `#file_form_input.files` 的读取次数为 0，`#send_textarea` 的草稿保持原文字。
 
-`script.js` 不能在 `node --test` 中加载。测试执行不到 `GenerateInternal` 里新增的 `advanceGenerationEpoch` 与 `noteProvidedSendAccepted` 调用点。这两处的顺序写在第 2 节和第 3 节。
+`script.js` 不能在 `node --test` 中加载。测试执行不到 `script.js` 中 `runGeneration` 的控制器与流绑定、`stopGeneration` 的 `ProvidedGeneration` 分支以及网页无参数取消路径。这些位置只经静态检查核对，真实浏览器联调未做。
 
 ## 9. 交接
 
 - 未改 Rust、Go、`bootstrap.js`、帧字段与 `currentNormalSendIdentity`。
 - v2 启动点应与 `startYyNativeReader` 并列，放在 macOS 分支且 `APP_READY` 之后，不放进该函数的 `stop`。`yy_v2_bind` 仍未调用。
 - 第 7 节三件事待 Codex 决定。
+- 本次修复独立审查三条：发送忙碌与同号重送、生成停止归属、身份复核顺序与 `thisChid` 使用。未改 Rust、Go、帧字段与 v1 入口。
 - 未启动 TT，未请求模型，未运行用户脚本。

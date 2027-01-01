@@ -226,43 +226,71 @@ export function normalSendHasPendingComposerFile(attachPendingFiles) {
 }
 
 const acceptanceWatchers = new WeakMap();
-const generationEpochs = new WeakMap();
-let generationEpoch = 0;
+export const GENERATION_OWNER = Symbol('generationOwner');
 
-/**
- * Each GenerateInternal entry, including webpage and quiet calls, starts a new epoch.
- * stopGeneration aborts the shared controller, so a captured send may be stopped only while its epoch is still current.
- * @returns {number}
- */
-export function advanceGenerationEpoch() {
-    if (generationEpoch >= Number.MAX_SAFE_INTEGER) {
-        throw new Error('generation epoch exhausted');
+let activeCalls = 0;
+let currentOwner = null;
+
+export function generationBusy() {
+    return activeCalls > 0;
+}
+
+export class ProvidedGeneration {
+    controller = null;
+    stream = null;
+    calls = 0;
+
+    attachController(controller) {
+        this.controller = controller;
     }
-    generationEpoch += 1;
-    return generationEpoch;
+
+    attachStream(stream) {
+        this.stream = stream;
+    }
+
+    detachStream(stream) {
+        if (this.stream === stream) {
+            this.stream = null;
+        }
+    }
+
+    stop() {
+        if (!this.calls || !this.controller || this.controller.signal.aborted) {
+            return 'unavailable';
+        }
+        if (currentOwner !== this) {
+            return 'generation';
+        }
+        this.controller.abort('Clicked stop button');
+        this.stream?.onStopStreaming();
+        return 'accepted';
+    }
 }
 
-/**
- * @returns {number}
- */
-export function currentGenerationEpoch() {
-    return generationEpoch;
-}
-
-/**
- * @param {ProvidedNormalSend} provided
- * @param {number} epoch
- */
-export function recordProvidedGenerationEpoch(provided, epoch) {
-    generationEpochs.set(provided, epoch);
-}
-
-/**
- * @param {ProvidedNormalSend} provided
- * @returns {number|null}
- */
-export function providedGenerationEpoch(provided) {
-    return generationEpochs.has(provided) ? generationEpochs.get(provided) : null;
+// A continuation can outlive the call that launched it. Only explicit descendants share ownership.
+export async function withGeneration(type, options, dryRun, run) {
+    const owner = options?.[GENERATION_OWNER];
+    if (owner) {
+        if (!owner.calls) {
+            currentOwner = owner;
+        }
+        owner.calls++;
+    } else if (!dryRun && type !== 'quiet') {
+        currentOwner = null;
+    }
+    activeCalls++;
+    try {
+        return await run(owner ?? null);
+    } finally {
+        activeCalls--;
+        if (owner && --owner.calls === 0) {
+            owner.controller = null;
+            owner.stream = null;
+            if (currentOwner === owner) {
+                currentOwner = null;
+            }
+        }
+    }
 }
 
 /**

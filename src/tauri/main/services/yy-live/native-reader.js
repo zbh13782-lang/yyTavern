@@ -254,14 +254,17 @@ function chatFailure(message, code, cause) {
     return error;
 }
 
-export async function requireCurrentChat(target, { readSession = readLiveSession } = {}) {
+export async function requireCurrentChat(target, { readSession = readLiveSession } = {}, use = chat => chat) {
     const expected = requestedTarget(target);
     if (!expected) {
         throw chatFailure('扩展抽屉目标无效', 'invalid-target');
     }
     let state;
     try {
-        state = await readSession();
+        state = readSession();
+        if (typeof state?.then === 'function') {
+            state = await state;
+        }
     } catch (error) {
         throw chatFailure('无法读取当前会话', 'unreadable', error);
     }
@@ -272,14 +275,14 @@ export async function requireCurrentChat(target, { readSession = readLiveSession
     if (!current || !sameTarget(current, expected)) {
         throw chatFailure('当前聊天已经不是该目标', 'mismatch');
     }
-    return {
+    return use({
         target: current,
         sendIdentity: {
             groupId: current.kind === 'group' ? current.id : null,
             characterId: current.kind === 'group' ? null : (state.thisChid ?? null),
             chatId: current.chatId,
         },
-    };
+    });
 }
 
 export async function openCurrentExtensionsDrawer(target, {
