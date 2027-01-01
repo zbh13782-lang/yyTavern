@@ -10,6 +10,7 @@
 | 构建和测试 macOS 原生应用 | [构建与验证命令](yyTavern/README.md#42-构建与验证命令) · [环境问题](yyTavern/README.md#41-环境与构建踩坑) |
 | 配置开发环境、提交改动 | [技术栈与检查命令](TechStack.md) · [项目哲学](../CONTRIBUTING.md#项目哲学) · [测试准入](../CONTRIBUTING.md#测试准入) |
 | 开发扩展、判断接口稳定性 | [扩展 API 目录](API/README.md) · [前端宿主契约](FrontendHostContract.md) |
+| 在扩展中处理消息渲染与宏 | [ChatSurface 消息投影与资源释放](API/ChatSurface.md) · [宏注册与上下文求值](API/Macros.md) |
 | 理解 Agent 的工作区、工具和运行过程 | [Agent 目录](Agent/README.md) |
 | 按功能查实现与源码位置 | [模块目录](CurrentState/README.md) · [文件传输](CurrentState/FileTransfer.md) |
 
