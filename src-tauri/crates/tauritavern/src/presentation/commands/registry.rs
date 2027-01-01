@@ -444,5 +444,8 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         super::bridge::show_system_notification,
         super::yy_native_reader_commands::yy_native_reader_enabled,
         super::yy_native_reader_commands::yy_publish_projection,
+        super::yy_native_reader_commands::yy_v2_bind,
+        super::yy_native_reader_commands::yy_v2_present,
+        super::yy_native_reader_commands::yy_v2_result,
     ]
 }
