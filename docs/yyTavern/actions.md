@@ -100,7 +100,9 @@ v1 的 `startYyNativeReader` 只调用 `yy_native_reader_enabled` 与 `yy_publis
 
 `tests/normal-send-input.test.mjs` 覆盖 `withGeneration` 的 `quiet`、dry run 与工具递归归属，以及 `generationBusy()`。`tests/yy-actions-dom.test.mjs` 在本机已安装的 Chromium 中加载真实的 `openCurrentExtensionsDrawer`、动作模块与 `withGeneration`。第一次复核点击数为 0；`present` 期间会话变化则第二次为 `identity` 且抽屉仍关；成功路径打开抽屉；再执行仍打开。`send` 期间 `#file_form_input.files` 的读取次数为 0，`#send_textarea` 的草稿保持原文字。
 
-`script.js` 不能在 `node --test` 中加载。测试执行不到 `script.js` 中 `runGeneration` 的控制器与流绑定、`stopGeneration` 的 `ProvidedGeneration` 分支以及网页无参数取消路径。这些位置只经静态检查核对，真实浏览器联调未做。
+`tests/webview/yy-actions-send.test.mjs` 在既有 Web Host 浏览器框架中加载真实 `script.js`，使用框架内的临时合成聊天与真实页面初始化。已捕获发送的身份与当前会话不一致时，`Generate` 在发起任何 provider 请求前拒绝，网页草稿与聊天长度保持不变。该框架的固定后端包含 `chat-completions/generate` 回放，本测试不调用该端点；`accepted` 之后 `Generate` 会继续进入 provider 请求，因此 `accepted` 后保留草稿与附件、第二笔发送拦截仍只由 Node 与 DOM 测试覆盖。
+
+`script.js` 不能在 `node --test` 中加载。测试执行不到 `script.js` 中 `runGeneration` 的控制器与流绑定、`stopGeneration` 的 `ProvidedGeneration` 分支以及网页无参数取消路径。这些位置只经静态检查核对。
 
 ## 9. 交接
 
