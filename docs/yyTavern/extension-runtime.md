@@ -19,27 +19,14 @@
 动作只在父进程内执行，不进入 v1 帧，也不注册成插件命令。父进程使用它已经持有的当前投影 `target`（`kind`、`id`、`chatId`，约束见 [protocol.md](./protocol.md) §4）。比较对象是 WebView 已经加载的聊天。`selectCharacterById` 与 `openGroupChat` 仍然是聊天加载入口，本动作不调用它们。
 
 1. 读取 WebView 当前聊天的 `kind`、`id`、`chatId`。三者与当前投影 `target` 一致才继续。任一不一致、当前没有聊天、或 `target` 尚未写出：拒绝。提示说明当前聊天已经不是该目标。不调用 `present_main_window` 的成功路径，不打开扩展面板，不发出 `CHAT_CHANGED` 或 `CHAT_LOADED`，不写 `chat[]` 与设置。
-2. 一致时调用 `present_main_window`，窗口标签 `main`。
-3. 窗口显示后，按 `doDrawerOpenClick` 打开 `#extensions-settings-button`。该函数在 `isTopLevelDrawerOpen` 为真时直接返回（`src/script.js`）。因此再次执行保持抽屉打开。不调用 `doNavbarIconClick` 的关闭分支，该分支会 `setTopLevelDrawerOpen(panel, false)`。不注入节点，不替换 `#send_textarea`，不另写 `extension_settings`。
+2. 一致时由 Rust 宿主调用 `present_main_window`，窗口标签 `main`。
+3. 窗口显示后再次核对当前聊天，身份变化则拒绝。仍一致时按 `doDrawerOpenClick` 打开 `#extensions-settings-button`。该函数在 `isTopLevelDrawerOpen` 为真时直接返回（`src/script.js`）。因此再次执行保持抽屉打开。不调用 `doNavbarIconClick` 的关闭分支，该分支会 `setTopLevelDrawerOpen(panel, false)`。不注入节点，不替换 `#send_textarea`，不另写 `extension_settings`。
 
 `open -b` 仍只表示启动已安装正式库。它不携带投影 `target`，不能当作本动作。插件清单只显示安装与启用字段，不加载脚本。
 
-## v2 待协商：`openExtensions(handle, epoch)`
+## v2 扩展面板动作（评审稿）
 
-未打通。下面是后续协商的固定动作，当前没有帧、没有命令、没有子进程发送路径。v1 的类型仍只有 [protocol.md](./protocol.md) §3 的七种。现在若在 v1 管道里写出这个名字，按 §7 的未知类型关闭连接。
-
-协商完成后的形状：
-
-| 项 | 约束 |
-| --- | --- |
-| 名称 | 固定为 `openExtensions`。不接受别名，不接受由调用方给出的命令字符串 |
-| 参数 | 只有 `handle` 与 `epoch`。`handle` 是父进程已分配的非空字符串，`epoch` 是正安全整数，含义与 [protocol.md](./protocol.md) §4 相同 |
-| 发送者 | 只有父进程当前拉起、且这次连接已完成 `hello` / `ready` 的那个 `--tt-stdio` 子进程 |
-| 身份 | 只接受与当前已写出快照一致的 `handle` + `epoch`。已 `end` 的旧 `handle`、`epoch` 不一致、连接未 `ready`、尚无当前会话：拒绝，状态写明未授权或已过期 |
-| 拒绝字段 | 路径、脚本、选择器、扩展名，以及任何未声明字段。不向插件提供可传入这些值的命令 |
-| 执行 | 用该 `handle` 上父进程已有的 `target` 做第一刀的同一比较。WebView 当前聊天已经不同：拒绝并提示，不加载、不切回。一致时才 `present_main_window`，再按 `doDrawerOpenClick` 打开扩展抽屉；已打开则保持打开 |
-
-未打通时的可见状态：子进程不能发送 `openExtensions`；父进程没有对应接收；插件页按钮仍是 `open -b`，状态保持「未实现」。第一刀不依赖这个动作。
+主树未接入 v2。启动参数、`openExtensions` 的完整帧和回执以[协议草案](protocol-v2.md)为准。动作绑定到已确认快照的 `handle`、`epoch`、`revision`。窗口呈现前后均须核对当前会话，按[执行与归属](protocol-v2.md#63-执行与归属)处理。现行 [v1](protocol.md) 保持只读，收到该动作按未知类型关闭连接。
 
 ## 验收
 
@@ -53,7 +40,7 @@
 | 插件页「打开原版扩展环境」 | 行为仍是 `open -b` 的正式库限制；不把它记为同一会话已打开 |
 | 虚拟化默认 false | 未走 `activateRequiredChatSurfaceExtensions`；渲染条数不超过 `chat_truncation` |
 | v1 管道 | 帧类型仍只有 [protocol.md](./protocol.md) §3 的七种；无 JS 字符串，无第二份聊天写入 |
-| `openExtensions` | 状态为未实现。v1 上出现该名字则连接按未知类型关闭。不存在接受路径、脚本或选择器的插件命令 |
+| `openExtensions` | v2 仅为评审稿。v1 上出现该名字则连接按未知类型关闭。不存在接受路径、脚本或选择器的插件命令 |
 
 ## 其后的原生适配
 
