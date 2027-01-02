@@ -179,3 +179,30 @@ cargo build --manifest-path src-tauri/Cargo.toml -p tauritavern --bin tauritaver
 本轮仅验证构建和签名。未观察到本次宿主建窗、WebView 存储与缓存、portable 数据落点、MyGo 握手、页面投影、会话切换或正常退出回收。未读取已有实例的窗口或数据，未停止该实例或删除套接字。本次临时目录已移至废纸篓。
 
 请 Codex 决策。建议由原启动方退出已有隔离实例。复验前先检查上述套接字，若仍有持有者或归属不明，停止启动，避免通知其他实例。确认无冲突后再按四项隔离条件复验。
+
+## P2.1 隔离实测
+
+2027-01-02，macOS 27.2.1，分支 `yy/p21-isolated`，基线 `a342797c`，修复 `77974a34`。下表记录分支实测，主树状态见[交接表](handoff.md)。
+
+### 环境和操作
+
+1. 运行 `node tests/yy-native-e2e/precheck.mjs`、`pnpm run web:build`。在临时源码副本中使用上节的 `TAURI_CONFIG` 和 nightly 工具链，设置 `CARGO_PROFILE_DEV_DEBUG=0`，执行 `cargo build --manifest-path src-tauri/Cargo.toml -p tauritavern --bin tauritavern --offline`。在副本的 native 目录执行 `GOPROXY=off GOSUMDB=sum.golang.org go build -mod=readonly -trimpath -o "$macos/yyTavern" .`。两个程序置于临时包的 Contents/MacOS。按上节复制资源、签名，`codesign --verify --deep --strict` 通过。
+2. 每次确认单实例套接字空闲、无运行时覆盖文件，包标识为 `com.tauritavern.e2e.isolated`。用临时 HOME、CFFIXED_USER_HOME 和 TMPDIR，portable 模式，sandbox-exec 禁读写 /Users、禁本地和远端 IP 网络。宿主日志的数据根为包内 Contents/MacOS/data。直接读取主 WKWebView 的 websiteDataStore.isPersistent 得到 false。父子进程 lsof 采样未见 /Users 路径或 TCP 监听。版本检查被沙箱拒绝。
+3. 临时 default-user 使用仓库默认设置，关闭首次引导。给内置样例角色准备 A、B 两份 JSONL，A 只有元数据，B 另含一条合成消息。通过 TT 的 selectCharacterById 切换。临时探针在 MyGo UI 线程更新草稿并投递控件使用的 intent，在原管道重送同一帧。页面记录动作身份比较、事件和抽屉状态。未操作物理鼠标或键盘。
+4. 临时页面设置本地连接状态，普通发送进入 Generate。sendMessageAsUserAtProviderBarrier 返回后等待本代 AbortSignal，取消后抛出 AbortError 进入生成清理。模型请求为 0。另两处暂停点位于页面收到动作后、调用执行器前，用于切换会话或暂存待回执的 actionId。探针仅在临时副本中使用，未增加产品命令、参数或写入器。
+
+### 结果
+
+| 操作 | 观察结果 |
+| --- | --- |
+| 启动 | 宿主仅带 `--yy-native-reader-v2`，MyGo 仅带 `--tt-stdio-v2`。hello → ready（openExtensions、send、stop）→ subscribe，绑定返回 true。A 的 h-1、epoch 1、revision 1、seq 1、total 0，收到对应 ack |
+| 呈现 | 基线在聊天页返回 unavailable，抽屉保持 closedDrawer。原快捷按钮仅出现在欢迎模板。改用顶栏开关后，两次 present 均为 true，点击 1 次，均观察到 openDrawer 和 accepted。期间 CHAT_CHANGED、CHAT_LOADED 各 0 次 |
+| 发送和重复 | 页面核对角色文件名及会话均相符。req-1 连写两次，非 dry run 的 Generate、MESSAGE_SENT、USER_MESSAGE_RENDERED 各 1 次。revision 和 seq 均到 2，total 1。快照应用时原稿仍在，收到 generation 1 的 accepted 后清空。核销后重送只重放一次成功，A 恰有一条匹配的用户消息，B 的 SHA-256 不变 |
+| 并发和停止 | 生成中 req-2 被拒为 unavailable，保留 10 字节草稿。对 generation 1 连写两次 stop，页面调用 stopGeneration 1 次，signal.aborted 为 true，GENERATION_STOPPED 和 GENERATION_ENDED 各 1 次。首次结果 accepted，之后重送只重放一次 accepted。A 未追加助手消息 |
+| 切换 | A → B → A 的句柄依次 h-1、h-2、h-3，epoch 为 1、2、1。旧订阅以 changed 结束，新订阅从 seq 1 确认。含首次打开，CHAT_CHANGED 和 CHAT_LOADED 各 3 次。B 草稿为空，返回 A 恢复 10 字节 |
+| 重载 | 暂存 h-3 上 req-3 的 a-6，执行 location.reload()。收到 changed、重新订阅，7 字节原稿匹配。新文档用旧 actionId 调用 yy_v2_result 返回 false，管道无该结果。未观察到第二次 APP_READY 绑定，恢复动作仍需重启宿主 |
+| 写入前切换 | 独立启动，在 A 的发送抵达页面后先切到 B，再执行原动作。页面拒绝为 identity，旧句柄已结束，管道无旧结果。非 dry run 的 Generate 为 0 次，返回 A 原稿逐字匹配，两个文件的 SHA-256 均不变 |
+| 断管 | 新请求抵达页面、尚无回执时关闭 MyGo 的 stdout。关闭前后内存原稿均匹配，宿主记录 eof，子进程消失，父进程仍在。草稿只保存在进程内 |
+| 正常退出 | 另一次启动打开 A 并成功呈现抽屉。对本次隔离包 PID 调用 NSRunningApplication.terminate()，宿主退出码 0，父子 PID 与单实例套接字均消失 |
+
+相关检查见[集成记录](integration.md)。未覆盖真实模型、工具递归、流式渲染或用户插件执行。

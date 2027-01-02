@@ -33,3 +33,12 @@
 - 修复后，`cargo fmt -p yy-native-reader --check` 和 `cargo test --offline -p yy-native-reader` 通过。对同一测试二进制并行启动 6 个进程，每个进程使用 4 个测试线程，共运行 90 次，每次 24 项通过。
 - `node scripts/check-rust-crate-boundaries.mjs` 通过。`pnpm run test:rust` 通过 1365 项，忽略 1 项。
 - 主树与工作树运行 `pnpm run check` 均停在 macOS 图标契约。当前开发工具目录为 Command Line Tools。仅使用系统 PATH 的 `xcrun --no-cache --find actool` 找不到工具，默认环境则找到仓库的 `scripts/macos/actool`。该脚本再次执行 `xcrun actool`，最终报 `Argument list too long`。复验前需确认解析到 Xcode 的实际工具。
+
+## P2.1 分支检查
+
+`yy/p21-isolated` 从 `a342797c` 开始，`77974a34` 修复聊天页扩展抽屉。实机过程见[隔离实测](e2e.md#p21-隔离实测)。
+
+- `cargo test --offline --manifest-path src-tauri/Cargo.toml -p yy-native-reader` 通过 31 项。`node scripts/check-rust-crate-boundaries.mjs` 通过。
+- 首次 Go 测试缺少 yy-history。`make -C native check` 构建助手、静态检查与测试通过，在 native 目录重跑 `GOSUMDB=sum.golang.org go test -count=1 ./...` 通过。
+- 修复后 `node --test tests/yy-*.test.mjs tests/normal-send-input.test.mjs tests/generation-single-flight.test.mjs tests/generation-lifecycle-contract.test.mjs` 通过 53 项。`pnpm run test:dom` 在 Chromium、WebKit 各通过 393 项。
+- 修复前后 `pnpm run check` 均退出 1，契约 392 项中通过 391 项。`tests/tauri-icons-contract.test.mjs:36` 需要 actool，系统 PATH 下 `xcrun --no-cache --find actool` 退出 72。完整检查未执行后续 Rust 工作区测试和 Clippy。
