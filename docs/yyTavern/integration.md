@@ -51,3 +51,7 @@
 - 本机安装 Xcode 27.3（27C47）。`xcodebuild -checkFirstLaunchStatus` 返回 0，`xcrun --no-cache -f actool` 指向 Xcode.app 内的 Developer/usr/bin/actool。`node --test tests/tauri-icons-contract.test.mjs` 通过 3 项。
 - 单独运行 `pnpm run check:rust:clippy` 发现 yy-native-reader 的发送预检有重复分支。`6eae0643` 合并群聊和已有在途发送两个 unavailable 条件，保留身份、空文本、命令检查顺序。复跑 yy-native-reader 31 项、crate 边界、格式和 Clippy 均通过。
 - 在仓库根目录执行 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer RUSTUP_TOOLCHAIN=nightly-2026-11-08 CARGO_PROFILE_DEV_DEBUG=0 pnpm run check`，退出 0。契约 392 项通过，Chromium、WebKit 各 393 项通过，Rust 工作区 1372 项通过、忽略 1 项，Clippy 通过。独立审查见[复审记录](review.md#2027-01-02-p21-独立复审)。
+
+### P2.1 主树检查
+
+2027-01-02，`yy/macos` 从 `a342797c` 快进至 `8ea7a8b1`。沿用上节 Rust 工具链和开发配置。主树执行 `node scripts/check-rust-crate-boundaries.mjs` 和 `cargo test --manifest-path src-tauri/Cargo.toml --offline -p yy-native-reader` 通过，协议测试 31 项。`make -C native check app APP="$d/yyTavern.app"` 在临时目录打包，Go 静态检查、测试和严格签名校验通过。`pnpm run check` 退出 0，契约 392 项、Chromium 与 WebKit 各 393 项、Rust 1372 项通过，Rust 忽略 1 项，Clippy 通过。窗口交互证据沿用分支隔离实测。

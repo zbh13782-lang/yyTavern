@@ -52,3 +52,5 @@ Claude Code 在已有主会话中直接只读审查，未启动子会话。此�
 非作者使用 Claude Code 2.1.358 的官方 `code-review:code-review` 技能（插件版本 `67a666efc852`），输入 `git diff --name-only a342797c 6eae0643` 和同范围的 `git diff -U2`。禁用工具、写入和 PR 评论。启动时仍有 `unrecognized_model` 提示，本次返回成功，退出码 0。
 
 技能审查与非作者逐路径补审均覆盖 16 个路径。除前次 12 个路径外，还包括 review.md、scripts/macos/actool、tests/tauri-icons-contract.test.mjs 和 yy-native-reader 的 session.rs。未发现阻塞合入或启用的问题。唯一跟踪项为补记本次审查结果，本节已记录。前次待审状态至此解除。
+
+合入前，非作者使用同一 Claude Code 技能只读补审 `6eae0643..8ea7a8b1` 的 handoff.md、integration.md 和 review.md，退出 0。核对前次审查范围共 16 个路径，未发现阻塞问题。
