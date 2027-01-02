@@ -278,8 +278,8 @@ fn attach_with_timeout_version(
     version: u64,
     ack_timeout: Duration,
 ) -> NativeReader {
-    let inner =
-        drive::start_attached_version(inbound, outbound, version, ack_timeout).expect("pipe thread");
+    let inner = drive::start_attached_version(inbound, outbound, version, ack_timeout)
+        .expect("pipe thread");
     NativeReader {
         enabled: version == 1,
         version: Some(version),

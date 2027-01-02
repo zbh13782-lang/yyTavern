@@ -1,8 +1,6 @@
 # 扩展运行时交接
 
-日期：2026-12-31。下一轮真实扩展适配只走这一条：扩展与脚本继续在已经运行的 TT 主 WebView 里执行。MyGo 承接当前聊天时，把该 WebView 呈现到同一会话的扩展面板。依据是 [compatibility.md](./compatibility.md)、[parity.md](./parity.md)、[protocol.md](./protocol.md) 与下文源码。本文不改代码。未读本机用户目录。
-
-已决定：JS 与 DOM 的权威是同一 TT 进程里标签为 `main` 的 WebView。第一刀只在父进程内执行，目标必须与 WebView 当前聊天一致；已经切换就拒绝并提示，不切回，不触发聊天加载。窗口显示之后打开已有扩展面板；面板已打开时保持打开。插件清单和「打开原版扩展环境」不代替兼容。现行 v1 不增加帧，也不向插件开放任意命令。
+扩展与脚本在 TT 主 WebView 中执行。MyGo 通过 [v2 动作](actions.md)请求呈现同一会话的扩展面板。切换聊天后拒绝旧请求，面板已打开时保留当前状态。插件清单与真实执行的验收口径见[兼容档案](compatibility.md)。
 
 ## 现有入口
 
@@ -14,7 +12,7 @@
 
 聊天虚拟化：`isChatVirtualizationEnabled()` 读已初始化的 `chat_virtualization_enabled`（`chat-virtualization-state.js`）。仓库默认状态文件里该值为 false（`src/tauri/web-host/default-state.json`）。为 true 时，`APP_READY` 之前调用 `activateRequiredChatSurfaceExtensions`（`src/script.js`）。该函数提前激活已启用的代码块渲染扩展，以及 manifest 含 `hooks.chatSurface` 的扩展（`src/scripts/extensions.js`）。硬编码能力是 JS-Slash-Runner 的 `js-slash-runner/message-runtime`（`tavern_helper.render.enabled !== false`）和 LittleWhiteBox。JS-Slash-Runner 的 manifest 只有 `hooks.activate`，没有 `chatSurface`。虚拟化关闭时，渲染条数是 `power_user.chat_truncation`，默认 100。扩展看到的会话切换来自 `getChatResult` 发出的 `CHAT_CHANGED`，其前有 `CHAT_LOADED`。角色入口是 `selectCharacterById(id, { chatFile })`，群聊入口是 `openGroupChat(groupId, chatId)`。
 
-## 第一刀：父进程打开当前会话的扩展面板
+## 打开当前会话的扩展面板
 
 动作只在父进程内执行，不进入 v1 帧，也不注册成插件命令。父进程使用它已经持有的当前投影 `target`（`kind`、`id`、`chatId`，约束见 [protocol.md](./protocol.md) §4）。比较对象是 WebView 已经加载的聊天。`selectCharacterById` 与 `openGroupChat` 仍然是聊天加载入口，本动作不调用它们。
 
@@ -24,9 +22,9 @@
 
 `open -b` 仍只表示启动已安装正式库。它不携带投影 `target`，不能当作本动作。插件清单只显示安装与启用字段，不加载脚本。
 
-## v2 扩展面板动作（评审稿）
+## v2 扩展面板动作
 
-主树未接入 v2。启动参数、`openExtensions` 的完整帧和回执以[协议草案](protocol-v2.md)为准。动作绑定到已确认快照的 `handle`、`epoch`、`revision`。窗口呈现前后均须复核当前会话；抽屉已打开时直接幂等，关闭时仅触发一次并等待可观察打开终态（含其他未固定抽屉异步切换延迟）且再核目标，超时或终态仍关回 `unavailable`，等待期间目标变更回 `identity`，按[执行与归属](protocol-v2.md#63-执行与归属)处理。现行 [v1](protocol.md) 保持只读，收到该动作按未知类型关闭连接。
+启动参数、`openExtensions` 的完整帧和回执以[动作协议](protocol-v2.md)为准。动作绑定到已确认快照的 `handle`、`epoch`、`revision`。窗口呈现前后均须复核当前会话；抽屉已打开时直接幂等，关闭时仅触发一次并等待可观察打开终态（含其他未固定抽屉异步切换延迟）且再核目标，超时或终态仍关回 `unavailable`，等待期间目标变更回 `identity`，按[执行与归属](protocol-v2.md#63-执行与归属)处理。现行 [v1](protocol.md) 保持只读，收到该动作按未知类型关闭连接。
 
 ## 验收
 
@@ -41,7 +39,7 @@
 | 插件页「打开原版扩展环境」 | 行为仍是 `open -b` 的正式库限制；不把它记为同一会话已打开 |
 | 虚拟化默认 false | 未走 `activateRequiredChatSurfaceExtensions`；渲染条数不超过 `chat_truncation` |
 | v1 管道 | 帧类型仍只有 [protocol.md](./protocol.md) §3 的七种；无 JS 字符串，无第二份聊天写入 |
-| `openExtensions` | v2 仅为评审稿。v1 上出现该名字则连接按未知类型关闭。不存在接受路径、脚本或选择器的插件命令 |
+| `openExtensions` | 仅 v2 支持。v1 上出现该名字则连接按未知类型关闭。不存在接受路径、脚本或选择器的插件命令 |
 
 ## 其后的原生适配
 

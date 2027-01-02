@@ -25,11 +25,9 @@
 
 ## 进程协议
 
-通信方案见 `docs/yyTavern/transport.md`。当前约定是 `docs/yyTavern/protocol.md` 的 v1：仅当 TT 宿主带 `--yy-native-reader` 时，创建同目录子进程 `yyTavern --tt-stdio`，帧走继承的 stdin/stdout。不监听端口。协议不进入 `window.__TAURITAVERN__.api`，也不暴露为公开 Tauri command。
+通信方案见 `docs/yyTavern/transport.md`。默认不启动原生子进程。macOS 宿主参数 `--yy-native-reader` 对应只读子进程 `--tt-stdio`，`--yy-native-reader-v2` 对应动作子进程 `--tt-stdio-v2`。同时指定两个宿主参数时不创建子进程。两版只通过继承管道传输，不监听端口。
 
-`docs/yyTavern/protocol-v2.md` 是评审稿，未改代码。实现新的帧、字段或启动参数之前，以 v1 和交接表中的决定为准。
-
-主树上的 Rust 父进程与 `--tt-stdio` 子进程尚未作为同一条已集成链路交付。页面投影见 `docs/yyTavern/live.md`。静态存档解析继续走 `yy-history`。
+v1 见 `docs/yyTavern/protocol.md`。v2 见 `docs/yyTavern/protocol-v2.md`，页面绑定、呈现与回执仅供主 WebView 内部使用。页面投影见 `docs/yyTavern/live.md`。静态存档解析继续走 `yy-history`。
 
 ## 文档、worktree 与交接
 

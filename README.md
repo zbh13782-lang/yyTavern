@@ -73,7 +73,7 @@ pnpm run tauri:build
 
 ## 进程协议
 
-已决定的通信方式：TT 的 Rust 进程在启动参数带有 `--yy-native-reader` 时，创建同目录子进程 `yyTavern --tt-stdio`。帧走子进程继承的 stdin/stdout，编码为 UTF-8 NDJSON。不监听端口。协议不进入 `window.__TAURITAVERN__.api`。
+macOS 下，TT 宿主使用 `--yy-native-reader` 启动同目录的只读窗口 `yyTavern --tt-stdio`，使用 `--yy-native-reader-v2` 启动带动作控件的窗口 `yyTavern --tt-stdio-v2`。两项互斥。通信通过继承的标准输入输出传输 UTF-8 NDJSON 帧。
 
 [只读协议 v1](docs/yyTavern/protocol.md)和[动作协议 v2](docs/yyTavern/protocol-v2.md)分别规定两种启动方式。默认不启动子进程。架构取舍见[传输方案](docs/yyTavern/transport.md)。静态存档始终由只读助手 `yy-history` 解析。
 

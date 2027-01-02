@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use crate::PageSink;
 use crate::model::{MAX_LINE, Projection, ReaderError};
 use crate::session::Session;
-use crate::PageSink;
 
 const WAKE_TIMEOUT: Duration = Duration::from_millis(500);
 pub(crate) const ACK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -99,7 +99,11 @@ pub(crate) fn spawn_sibling_v2() -> Result<Supervisor, ReaderError> {
     spawn_sibling_version(2)
 }
 
-fn start_with_child(child: Child, version: u64, ack_timeout: Duration) -> Result<Supervisor, ReaderError> {
+fn start_with_child(
+    child: Child,
+    version: u64,
+    ack_timeout: Duration,
+) -> Result<Supervisor, ReaderError> {
     let mut reap = Reap(Some(child));
     let child = reap.0.as_mut().ok_or(ReaderError::Spawn)?;
     let stdout = child.stdout.take().ok_or(ReaderError::Spawn)?;

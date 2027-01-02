@@ -1,8 +1,6 @@
 # 受限实验 v2 的 Rust 父端
 
-日期：2027-01-01。帧、动作前提与结果字段以 `8fb09117` 的 `docs/yyTavern/protocol-v2.md` 为准。发送标识按已确认决定：`send` 的 `clientRequestId` 从 `req-1` 起使用单调十进制编号，宿主保存高水位与最近 64 条完成记录，淘汰后同号重试拒绝为 `unavailable`，不得重复执行。v1 仍以 `docs/yyTavern/host.md` 和 `protocol.md` 为准。
-
-本树分支 `yy/control-host`。只改 Rust 父端、宿主内部命令和本文件；JS 与 Go 子进程由其他线程接。
+本节说明[动作协议](protocol-v2.md)在 Rust 宿主中的实现。页面执行见 [actions.md](actions.md)，原生控件见 [controls.md](controls.md)。
 
 ## 一条管道
 
@@ -54,4 +52,4 @@ RUSTUP_TOOLCHAIN=nightly-2026-11-08 CARGO_BUILD_JOBS=4 CARGO_TARGET_DIR=/Users/b
 RUSTUP_TOOLCHAIN=nightly-2026-11-08 CARGO_BUILD_JOBS=4 CARGO_TARGET_DIR=/Users/bohao/Desktop/yyTavern/src-tauri/target cargo check --offline --manifest-path src-tauri/Cargo.toml -p tauritavern --lib
 ```
 
-未完成项：页面侧 JS、Go 子进程的 `--tt-stdio-v2` 与窗口实际呈现不在本分支；真实 Tauri 命令调用、WebView 重载与 `present_main_window` 未做实机验证。
+真实窗口呈现和页面重载的验证范围见[交接表](handoff.md)。

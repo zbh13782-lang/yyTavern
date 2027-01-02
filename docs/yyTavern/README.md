@@ -22,7 +22,9 @@ TT 指 Darkatse/TauriTavern 2.5.0，MyGo 指 egoist/mygo 的 Go 原生界面。M
 
 - [传输方案](transport.md)解释为何选用父子进程标准流。[只读协议 v1](protocol.md)是当前约定，规定订阅、快照、确认与结束条件。
 - 沿数据流排查时，先看[页面投影](live.md)如何选取可展示文本，再查 [Rust 宿主](host.md)如何管理子进程与帧，最后看[原生订阅端](client.md)如何展示和取消订阅。
-- [控制协议 v2](protocol-v2.md)讨论显式启用的发送、停止、打开扩展抽屉与最终回执。v1 的只读订阅不授予这些操作权限。
+- [控制协议 v2](protocol-v2.md)规定显式启用的发送、停止、打开扩展抽屉与最终回执。v1 的只读订阅不授予这些操作权限。
+- 排查 v2 动作时，沿[原生控件](controls.md)、[宿主校验](control-host.md)、[页面执行](actions.md)追踪同一笔请求。
+
 
 ## 生成与插件
 

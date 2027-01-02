@@ -41,7 +41,7 @@
 - **`continue` 及其他非 `normal` 类型**：已捕获文本一律拒绝。网页 `continue` 发生在输入框为空时；用户消息阶段对非空文本会调用 `sendMessageAsUser`。若允许已捕获文本走 `continue`，会先插入一条用户消息再续写。dry run、工具递归同样拒绝。
 - **无输入框 DOM**：已捕获的普通文本不读取输入框。已捕获斜杠命令在 `createProvidedNormalSend` 被拒绝，不会执行。网页斜杠命令仍进入 `executeSlashCommandsOnChatInput`，该函数会写 `#send_textarea` 的进度样式。去掉输入框之后，网页斜杠命令还不能执行。
 - **列表、流式气泡、无 DOM 的 `addOneMessage`**：仍由网页 `#chat` 承担。`STREAM_TOKEN_RECEIVED` 尚未改推原生界面。
-- **原生调用点**：本模块没有接到 `native/`，也没有新增宿主 command、端口或全局执行函数。调用必须在同一个 JavaScript 上下文里执行 `createProvidedNormalSend`，再把返回值放进 `Generate` 的 options。跨进程克隆 options 会丢掉 symbol，生成改为读取网页草稿。
+- **原生调用点**：原生发送通过[页面动作](actions.md)调用。调用必须在同一个 JavaScript 上下文里执行 `createProvidedNormalSend`，再把返回值放进 `Generate` 的 options。跨进程克隆 options 会丢掉 symbol，生成改为读取网页草稿。
 - **新建聊天**：已捕获文本必须带已有 `chatId` 与所有者。网页“无角色时先 `newAssistantChat` 再发送”仍只服务输入框里的草稿。
 
 ## 4. 插件风险

@@ -1,5 +1,5 @@
-use std::collections::{HashSet, VecDeque};
 use serde_json::{Map, Value};
+use std::collections::{HashSet, VecDeque};
 
 use crate::PageSink;
 
@@ -244,7 +244,11 @@ impl Session {
         if self.version != 2 || self.binding.is_none() {
             return false;
         }
-        let Some(index) = self.actions.iter().position(|action| action.action_id == action_id) else {
+        let Some(index) = self
+            .actions
+            .iter()
+            .position(|action| action.action_id == action_id)
+        else {
             return false;
         };
         let valid = {
@@ -274,7 +278,11 @@ impl Session {
         if !frame::valid_request_id(action_id) {
             return effect;
         }
-        let Some(index) = self.actions.iter().position(|action| action.action_id == action_id) else {
+        let Some(index) = self
+            .actions
+            .iter()
+            .position(|action| action.action_id == action_id)
+        else {
             return effect;
         };
         if !self.action_still_valid(index) {
@@ -304,14 +312,7 @@ impl Session {
                 revision,
                 client_request_id,
                 text,
-            } => self.v2_send(
-                handle,
-                epoch,
-                revision,
-                client_request_id,
-                text,
-                effect,
-            ),
+            } => self.v2_send(handle, epoch, revision, client_request_id, text, effect),
             Incoming::Stop {
                 handle,
                 epoch,
@@ -466,14 +467,7 @@ impl Session {
             effect.close = Some("out of bounds");
             return;
         }
-        let bytes = frame::snapshot_frame(
-            self.version,
-            &handle,
-            epoch,
-            revision,
-            seq,
-            &projection,
-        );
+        let bytes = frame::snapshot_frame(self.version, &handle, epoch, revision, seq, &projection);
         self.written += 1;
         self.phase = Phase::Subscribed {
             live: Some(Live {
@@ -634,8 +628,7 @@ impl Session {
 
     fn record_dropped_action(&mut self, action: &PageAction) {
         if let ActionKind::Send {
-            client_request_id,
-            ..
+            client_request_id, ..
         } = &action.kind
         {
             self.push_send_record(SendRecord {
@@ -657,7 +650,9 @@ impl Session {
     fn write_send_result(&self, effect: &mut Effect, id: &str, outcome: &SendOutcome) {
         match outcome {
             SendOutcome::Accepted(generation) => {
-                effect.frames.push(frame::send_result(id, Some(*generation), None));
+                effect
+                    .frames
+                    .push(frame::send_result(id, Some(*generation), None));
             }
             SendOutcome::Rejected(reason) => {
                 effect
@@ -669,7 +664,9 @@ impl Session {
 
     fn send_numeric(id: &str) -> Option<u64> {
         let digits = id.strip_prefix("req-")?;
-        if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit())
+        if digits.is_empty()
+            || digits.starts_with('0')
+            || !digits.bytes().all(|b| b.is_ascii_digit())
         {
             return None;
         }
@@ -694,9 +691,9 @@ impl Session {
             effect.close = Some("illegal frame");
             return;
         }
-        let identity_ok = self
-            .acked_live()
-            .is_some_and(|live| live.handle == handle && live.epoch == epoch && live.revision == revision);
+        let identity_ok = self.acked_live().is_some_and(|live| {
+            live.handle == handle && live.epoch == epoch && live.revision == revision
+        });
         if !identity_ok {
             effect
                 .frames
@@ -704,9 +701,10 @@ impl Session {
             return;
         }
         if self.find_open_action().is_some() {
-            effect
-                .frames
-                .push(frame::open_result(false, Some(Reason::Unavailable.as_str())));
+            effect.frames.push(frame::open_result(
+                false,
+                Some(Reason::Unavailable.as_str()),
+            ));
             return;
         }
         let Some(live) = self.acked_live().cloned() else {
@@ -727,9 +725,10 @@ impl Session {
         };
         let delivered = self.deliver_action(&action);
         if !delivered {
-            effect
-                .frames
-                .push(frame::open_result(false, Some(Reason::Unavailable.as_str())));
+            effect.frames.push(frame::open_result(
+                false,
+                Some(Reason::Unavailable.as_str()),
+            ));
             return;
         }
         self.actions.push(action);
@@ -804,7 +803,9 @@ impl Session {
         };
         let acked = self
             .acked_live()
-            .filter(|live| live.handle == handle && live.epoch == epoch && live.revision == revision)
+            .filter(|live| {
+                live.handle == handle && live.epoch == epoch && live.revision == revision
+            })
             .cloned();
         let Some(live) = acked else {
             let outcome = SendOutcome::Rejected(Reason::Identity);
@@ -872,11 +873,9 @@ impl Session {
             return;
         }
         let reject = |effect: &mut Effect, reason: Reason| {
-            effect.frames.push(frame::stop_result(
-                generation,
-                false,
-                Some(reason.as_str()),
-            ));
+            effect
+                .frames
+                .push(frame::stop_result(generation, false, Some(reason.as_str())));
         };
         if !self.live_handle_epoch(&handle, epoch) {
             reject(effect, Reason::Identity);
@@ -900,11 +899,9 @@ impl Session {
                     return;
                 }
                 if self.stopped_generation == Some(generation) {
-                    effect.frames.push(frame::stop_result(
-                        generation,
-                        true,
-                        None,
-                    ));
+                    effect
+                        .frames
+                        .push(frame::stop_result(generation, true, None));
                     return;
                 }
                 if revision != live.revision {

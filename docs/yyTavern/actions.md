@@ -1,6 +1,6 @@
 # v2 动作的页面执行
 
-日期：2027-01-01。本文记录 `main` WebView 如何消费 [protocol-v2.md](./protocol-v2.md) 的三个动作。帧解析、`yy_v2_bind` 的 Rust 侧校验、`present_main_window` 与 Go 子进程不在本次范围。页面不新增公开入口。
+`main` WebView 通过[宿主](control-host.md)的内部通道接收[动作协议](protocol-v2.md)定义的三个动作。页面不新增公开入口。
 
 已复用的发送规则见 [generation.md](./generation.md)。投影身份见 [live.md](./live.md)。
 

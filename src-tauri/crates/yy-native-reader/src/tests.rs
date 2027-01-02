@@ -3,9 +3,9 @@ use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 #[cfg(unix)]
 use std::sync::Arc;
+use std::sync::mpsc;
 #[cfg(unix)]
 use std::time::Duration;
 
@@ -862,12 +862,8 @@ fn second_reap_does_not_signal_a_later_process() {
 fn pair_v2() -> (NativeReader, Peer, mpsc::Receiver<Value>) {
     let (parent_read, child_write) = std::io::pipe().unwrap();
     let (child_read, parent_write) = std::io::pipe().unwrap();
-    let reader = crate::attach_with_timeout_version(
-        parent_read,
-        parent_write,
-        2,
-        crate::drive::ACK_TIMEOUT,
-    );
+    let reader =
+        crate::attach_with_timeout_version(parent_read, parent_write, 2, crate::drive::ACK_TIMEOUT);
     let (tx, rx) = mpsc::channel();
     assert!(reader.v2_bind(Arc::new(move |payload| tx.send(payload).is_ok())));
     (
@@ -901,7 +897,10 @@ fn handshake_v2(reader: &NativeReader, peer: &mut Peer) -> Value {
     let ready = peer.frame();
     assert_eq!(ready["v"], 2);
     assert_eq!(ready["type"], "ready");
-    assert_eq!(ready["capabilities"], json!(["openExtensions", "send", "stop"]));
+    assert_eq!(
+        ready["capabilities"],
+        json!(["openExtensions", "send", "stop"])
+    );
     peer.send(r#"{"v":2,"type":"subscribe"}"#);
     assert!(reader.publish(Some(character("初始"))).unwrap());
     let snapshot = peer.frame();
@@ -921,7 +920,10 @@ fn v2_flag_and_capabilities() {
     let (reader, mut peer, _rx) = pair_v2();
     peer.send(r#"{"v":2,"type":"hello"}"#);
     let ready = peer.frame();
-    assert_eq!(ready["capabilities"], json!(["openExtensions", "send", "stop"]));
+    assert_eq!(
+        ready["capabilities"],
+        json!(["openExtensions", "send", "stop"])
+    );
     peer.send(r#"{"v":2,"type":"subscribe"}"#);
     assert!(reader.publish(Some(character("快照"))).unwrap());
     let snapshot = peer.frame();
@@ -957,7 +959,10 @@ fn v2_send_actions_dedup_replay_and_precheck() {
 
     assert!(reader.v2_result(json!({"actionId":"a-1","status":"accepted","generation":1})));
     let result = peer.frame();
-    assert_eq!(result, json!({"v":2,"type":"result","action":"send","clientRequestId":"req-1","status":"accepted","generation":1}));
+    assert_eq!(
+        result,
+        json!({"v":2,"type":"result","action":"send","clientRequestId":"req-1","status":"accepted","generation":1})
+    );
     peer.assert_idle();
 
     peer.send(r#"{"v":2,"type":"send","handle":"h-1","epoch":1,"revision":1,"clientRequestId":"req-1","text":"合成一句"}"#);
@@ -1000,7 +1005,10 @@ fn v2_stop_idempotence_and_generation_priority() {
     assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
     assert!(reader.v2_result(json!({"actionId":"a-2","status":"accepted","generation":1})));
     let stopped = peer.frame();
-    assert_eq!(stopped, json!({"v":2,"type":"result","action":"stop","generation":1,"status":"accepted"}));
+    assert_eq!(
+        stopped,
+        json!({"v":2,"type":"result","action":"stop","generation":1,"status":"accepted"})
+    );
 
     assert!(reader.publish(Some(character("更新"))).unwrap());
     let snapshot2 = peer.frame();
@@ -1061,7 +1069,10 @@ fn v2_open_extensions_present_and_result() {
     assert!(!reader.v2_check_present("a-2"));
     assert!(reader.v2_result(json!({"actionId":"a-2","status":"accepted"})));
     let accepted = peer.frame();
-    assert_eq!(accepted, json!({"v":2,"type":"result","action":"openExtensions","status":"accepted"}));
+    assert_eq!(
+        accepted,
+        json!({"v":2,"type":"result","action":"openExtensions","status":"accepted"})
+    );
 }
 
 #[cfg(unix)]
@@ -1095,7 +1106,10 @@ fn v2_identity_and_ended_handle() {
     assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
 
     peer.send(r#"{"v":2,"type":"send","handle":"h-1","epoch":1,"revision":1,"clientRequestId":"req-2","text":"二"}"#);
-    assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap()["actionId"], "a-1");
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(1)).unwrap()["actionId"],
+        "a-1"
+    );
     assert!(reader.publish(Some(character("换"))).unwrap());
     assert_eq!(peer.frame()["type"], "snapshot");
     reader.leave();

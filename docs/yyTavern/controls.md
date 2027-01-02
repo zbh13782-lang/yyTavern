@@ -1,6 +1,6 @@
 # v2 动作
 
-日期：2027-01-01。本树从 `80c396b` 分出，只做 `--tt-stdio-v2`。帧与判定以主树 `8fb09117` 的 `docs/yyTavern/protocol-v2.md` 为准；v1 帧、序号与启动参数保持不变。
+本节说明 MyGo 如何处理[动作协议](protocol-v2.md)。只读模式见 [client.md](client.md)。
 
 ## 启动
 
@@ -36,12 +36,9 @@
 - 订阅 `changed` 时保存旧在途动作到陈旧集合；在下一帧快照前到达的匹配旧结果核销并丢弃，不清草稿、不改变新代次；下一帧快照、`cancelled`、`closed` 后陈旧记录清空。
 - `stop` 成功接受后同代次重放 `accepted` 幂等忽略，不再触发停止；存在新接受代次时旧代次停止记录释放。
 
-## 父进程仍要做的事
+## 宿主和页面
 
-- 仅用 `--yy-native-reader-v2` 启动 `--tt-stdio-v2`；`--yy-native-reader` 仍只启动 v1。
-- `yy_v2_bind({toPage})` 只绑定 `main`；`yy_v2_present({actionId})` 与 `yy_v2_result({result})` 只走内部命令，重载或离开会话后旧绑定与旧回执失效。
-- 宿主为 `clientRequestId` 保留高水位与最近 64 项；已淘汰号码的重复请求拒绝为 `unavailable`，严禁再次执行。结果、日志不记录 `text`。
-- 页面复核 `target` 后执行 `openExtensions`、`createProvidedNormalSend` 与 `Generate('normal')`、`stopGeneration`；完成动作后按协议写 `result`。
+[宿主](control-host.md)负责目标核验、去重和回执转发。[页面](actions.md)负责生成、停止和打开扩展面板。
 
 ## 测试
 
