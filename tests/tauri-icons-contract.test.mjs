@@ -22,9 +22,10 @@ test('macOS Icon Composer compiles with closed stdin and retains system appearan
     const outputDir = await mkdtemp(path.join(tmpdir(), 'tt-macos-icon-'));
     t.after(() => rm(outputDir, { recursive: true, force: true }));
 
+    const wrapperDir = path.join(REPO_ROOT, 'scripts/macos');
     const compiled = spawnSync('/bin/sh', [
         '-c', 'exec "$@" <&-', 'sh',
-        path.join(REPO_ROOT, 'scripts/macos/actool'),
+        path.join(wrapperDir, 'actool'),
         path.join(TAURI_APP_ROOT, icon),
         '--compile', outputDir,
         '--app-icon', path.basename(icon, '.icon'),
@@ -32,7 +33,10 @@ test('macOS Icon Composer compiles with closed stdin and retains system appearan
         '--target-device', 'mac',
         '--minimum-deployment-target', '26.0',
         '--platform', 'macosx',
-    ], { encoding: 'utf8' });
+    ], {
+        encoding: 'utf8',
+        env: { ...process.env, PATH: `${wrapperDir}${path.delimiter}${process.env.PATH}` },
+    });
     assert.equal(compiled.status, 0, compiled.error?.message ?? `${compiled.stderr}\n${compiled.stdout}`);
 
     const inspected = spawnSync('xcrun', ['assetutil', '--info', path.join(outputDir, 'Assets.car')], {
