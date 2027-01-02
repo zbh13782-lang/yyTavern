@@ -40,3 +40,9 @@ Claude Code 在已有主会话中直接只读审查，未启动子会话。此�
 - `893cabda..9efe6a0c` 与 `80c396b7..e8fd9915` 对照 Rust 和 Go 两端的握手、重放、停止归属、窗口呈现及草稿版本保护。另核对宿主调用点，页面启动处理限定在主 WebView。
 
 运行结果见[集成记录](integration.md)。
+
+## 2027-01-02 P2.1 分支只读审查
+
+非作者对 `a342797c..77974a34` 启动 Claude Code 本地 `code-review`，仅收到 `unrecognized_model` 提示，等待超过 60 秒仍无审查结论，终止进程后退出码 143。规定的技能审查待完成。
+
+独立审查者另行只读核对 `git diff --name-only a342797c 5caad738` 的全部 12 个路径。修复涉及 native-reader.js、三个 yy 测试以及 actions、extension-runtime、live、protocol-v2。顶栏开关与 script.js 的点击绑定一致，打开前检查、等待终态和身份复核仍走同一路径。补审 `77974a34..5caad738` 的 e2e、handoff、integration、parity 四份记录。未发现阻塞问题。
