@@ -46,3 +46,9 @@ Claude Code 在已有主会话中直接只读审查，未启动子会话。此�
 非作者对 `a342797c..77974a34` 启动 Claude Code 本地 `code-review`，仅收到 `unrecognized_model` 提示，等待超过 60 秒仍无审查结论，终止进程后退出码 143。规定的技能审查待完成。
 
 独立审查者另行只读核对 `git diff --name-only a342797c 5caad738` 的全部 12 个路径。修复涉及 native-reader.js、三个 yy 测试以及 actions、extension-runtime、live、protocol-v2。顶栏开关与 script.js 的点击绑定一致，打开前检查、等待终态和身份复核仍走同一路径。补审 `77974a34..5caad738` 的 e2e、handoff、integration、parity 四份记录。未发现阻塞问题。
+
+## 2027-01-02 P2.1 独立复审
+
+非作者使用 Claude Code 2.1.358 的官方 `code-review:code-review` 技能（插件版本 `67a666efc852`），输入 `git diff --name-only a342797c 6eae0643` 和同范围的 `git diff -U2`。禁用工具、写入和 PR 评论。启动时仍有 `unrecognized_model` 提示，本次返回成功，退出码 0。
+
+技能审查与非作者逐路径补审均覆盖 16 个路径。除前次 12 个路径外，还包括 review.md、scripts/macos/actool、tests/tauri-icons-contract.test.mjs 和 yy-native-reader 的 session.rs。未发现阻塞合入或启用的问题。唯一跟踪项为补记本次审查结果，本节已记录。前次待审状态至此解除。

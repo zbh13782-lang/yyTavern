@@ -42,3 +42,12 @@
 - 首次 Go 测试缺少 yy-history。`make -C native check` 构建助手、静态检查与测试通过，在 native 目录重跑 `GOSUMDB=sum.golang.org go test -count=1 ./...` 通过。
 - 修复后 `node --test tests/yy-*.test.mjs tests/normal-send-input.test.mjs tests/generation-single-flight.test.mjs tests/generation-lifecycle-contract.test.mjs` 通过 53 项。`pnpm run test:dom` 在 Chromium、WebKit 各通过 393 项。
 - 修复前后 `pnpm run check` 均退出 1，契约 392 项中通过 391 项。`tests/tauri-icons-contract.test.mjs:36` 需要 actool，系统 PATH 下 `xcrun --no-cache --find actool` 退出 72。完整检查未执行后续 Rust 工作区测试和 Clippy。
+
+### P2.1 完整检查复测
+
+2027-01-02，`yy/p21-isolated`，基线 `a342797c`，代码目标 `6eae0643`。本次复测解除上节的工具链阻塞。真实窗口操作仍对应[隔离实测](e2e.md#p21-隔离实测)中的版本。
+
+- `b9fa108d` 修复包装脚本递归。Tauri 将 scripts/macos 放在 PATH 首位，缺少 Xcode 时 xcrun 会找到同名脚本。包装脚本为 xcrun 限定系统 PATH 并禁用查找缓存，保留 DEVELOPER_DIR 与空 stdin。契约测试复现 Tauri 的 PATH。缺少工具时直接报错，安装后编译真实 Assets.car 并检查浅色、深色和着色外观。
+- 本机安装 Xcode 27.3（27C47）。`xcodebuild -checkFirstLaunchStatus` 返回 0，`xcrun --no-cache -f actool` 指向 Xcode.app 内的 Developer/usr/bin/actool。`node --test tests/tauri-icons-contract.test.mjs` 通过 3 项。
+- 单独运行 `pnpm run check:rust:clippy` 发现 yy-native-reader 的发送预检有重复分支。`6eae0643` 合并群聊和已有在途发送两个 unavailable 条件，保留身份、空文本、命令检查顺序。复跑 yy-native-reader 31 项、crate 边界、格式和 Clippy 均通过。
+- 在仓库根目录执行 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer RUSTUP_TOOLCHAIN=nightly-2026-11-08 CARGO_PROFILE_DEV_DEBUG=0 pnpm run check`，退出 0。契约 392 项通过，Chromium、WebKit 各 393 项通过，Rust 工作区 1372 项通过、忽略 1 项，Clippy 通过。独立审查见[复审记录](review.md#2027-01-02-p21-独立复审)。
