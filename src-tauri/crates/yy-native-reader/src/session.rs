@@ -818,9 +818,7 @@ impl Session {
             Some(Reason::Unavailable)
         } else if trimmed.starts_with('/') {
             Some(Reason::Command)
-        } else if live.target.kind == Kind::Group {
-            Some(Reason::Unavailable)
-        } else if self.find_send_action_any().is_some() {
+        } else if live.target.kind == Kind::Group || self.find_send_action_any().is_some() {
             Some(Reason::Unavailable)
         } else {
             None
