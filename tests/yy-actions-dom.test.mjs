@@ -15,7 +15,6 @@ const PAGE = `<!doctype html>
   <div class="drawer-toggle"><div class="drawer-icon closedIcon"></div></div>
   <div id="rm_extensions_block" class="drawer-content closedDrawer"></div>
 </div>
-<button type="button" class="drawer-opener" data-target="extensions-settings-button">Extensions</button>
 <script type="module">
 import { createYyV2ActionRunner } from '/src/tauri/main/services/yy-live/actions.js';
 import { withGeneration } from '/src/scripts/tauri/generation/normal-send-input.js';
@@ -31,10 +30,9 @@ let state = {
 };
 document.addEventListener('click', (event) => {
     harness.clicks += 1;
-    const opener = event.target instanceof Element ? event.target.closest('.drawer-opener') : null;
-    if (!opener) return;
-    const drawer = document.getElementById(opener.getAttribute('data-target') ?? '');
-    const toggle = drawer?.querySelector('.drawer-toggle');
+    const toggle = event.target instanceof Element ? event.target.closest('.drawer-toggle') : null;
+    if (!toggle) return;
+    const drawer = toggle.closest('.drawer');
     const panel = getTopLevelDrawerPanel(toggle);
     if (!panel || isTopLevelDrawerOpen(panel) || drawer.classList.contains('resizing')) return;
     const finishOpen = () => {

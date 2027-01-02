@@ -8,7 +8,7 @@
 
 原生插件页按钮「打开原版扩展环境」执行 `/usr/bin/open -b com.tauritavern.client`，且仅当 `GOOS` 为 darwin、数据根等于正式 `default-user`（`native/plugins.go` 的 `openOfficialExtensionHost`）。单实例插件会因此再调用 `present_main_window`，不携带聊天身份，也不打开扩展抽屉。页面文案写明 yyTavern 不运行这些扩展。
 
-扩展面板在同一页：抽屉 `#extensions-settings-button`，内容 `#rm_extensions_block`，两列 `#extensions_settings` 与 `#extensions_settings2`（`src/index.html`）。已有打开方式是 `.drawer-opener` 且 `data-target="extensions-settings-button"`。酒馆助手面板挂在 `#extensions_settings` 下的 `#tavern_helper`。输入框是 `#send_textarea`。消息按钮留在该页的消息模板里。
+扩展面板在同一页：抽屉 `#extensions-settings-button`，内容 `#rm_extensions_block`，两列 `#extensions_settings` 与 `#extensions_settings2`（`src/index.html`）。聊天页使用顶栏开关 `#extensions-settings-button > .drawer-toggle`。酒馆助手面板挂在 `#extensions_settings` 下的 `#tavern_helper`。输入框是 `#send_textarea`。消息按钮留在该页的消息模板里。
 
 聊天虚拟化：`isChatVirtualizationEnabled()` 读已初始化的 `chat_virtualization_enabled`（`chat-virtualization-state.js`）。仓库默认状态文件里该值为 false（`src/tauri/web-host/default-state.json`）。为 true 时，`APP_READY` 之前调用 `activateRequiredChatSurfaceExtensions`（`src/script.js`）。该函数提前激活已启用的代码块渲染扩展，以及 manifest 含 `hooks.chatSurface` 的扩展（`src/scripts/extensions.js`）。硬编码能力是 JS-Slash-Runner 的 `js-slash-runner/message-runtime`（`tavern_helper.render.enabled !== false`）和 LittleWhiteBox。JS-Slash-Runner 的 manifest 只有 `hooks.activate`，没有 `chatSurface`。虚拟化关闭时，渲染条数是 `power_user.chat_truncation`，默认 100。扩展看到的会话切换来自 `getChatResult` 发出的 `CHAT_CHANGED`，其前有 `CHAT_LOADED`。角色入口是 `selectCharacterById(id, { chatFile })`，群聊入口是 `openGroupChat(groupId, chatId)`。
 
@@ -18,7 +18,7 @@
 
 1. 读取 WebView 当前聊天的 `kind`、`id`、`chatId`。三者与当前投影 `target` 一致才继续。任一不一致、当前没有聊天、或 `target` 尚未写出：拒绝。提示说明当前聊天已经不是该目标。不调用 `present_main_window` 的成功路径，不打开扩展面板，不发出 `CHAT_CHANGED` 或 `CHAT_LOADED`，不写 `chat[]` 与设置。
 2. 一致时由 Rust 宿主调用 `present_main_window`，窗口标签 `main`。
-3. 窗口显示后再次核对当前聊天，身份变化则拒绝。仍一致时检查 `#rm_extensions_block`：若 `isTopLevelDrawerOpen` 已为真（`openDrawer` 且不带 `closedDrawer`），直接幂等成功，不再触发点击。若当前关闭，通过 `.drawer-opener[data-target="extensions-settings-button"]` 走既有 `doDrawerOpenClick` / `doNavbarIconClick` 路径，仅触发一次（`src/script.js`）。由于其他未固定顶栏抽屉处于打开状态且 `animation_duration > 0` 时，`doNavbarIconClick` 会先关闭其他抽屉并 `await delay(animation_duration)` 后再调用 `setTopLevelDrawerOpen(panel, true)`，点击返回并不代表抽屉已经打开；调用方须等待可观察打开终态（`tt-drawer-state-change` 或 `isTopLevelDrawerOpen` 为真且离开 `closedDrawer`）并再次复核当前目标仍一致后才计为成功。等待超时、抽屉处于 `resizing`、或终态仍关闭则失败；等待期间目标变化则按身份不符拒绝。不得在打开中途重复点击，也不得走会调用 `setTopLevelDrawerOpen(panel, false)` 的 `doNavbarIconClick` 关闭分支。不注入节点，不替换 `#send_textarea`，不另写 `extension_settings`。
+3. 窗口显示后再次核对当前聊天，身份变化则拒绝。仍一致时检查 `#rm_extensions_block`：若 `isTopLevelDrawerOpen` 已为真（`openDrawer` 且不带 `closedDrawer`），直接幂等成功，不再触发点击。若当前关闭，通过 `#extensions-settings-button > .drawer-toggle` 走既有 `doNavbarIconClick` 路径，仅触发一次（`src/script.js`）。由于其他未固定顶栏抽屉处于打开状态且 `animation_duration > 0` 时，`doNavbarIconClick` 会先关闭其他抽屉并 `await delay(animation_duration)` 后再调用 `setTopLevelDrawerOpen(panel, true)`，点击返回并不代表抽屉已经打开；调用方须等待可观察打开终态（`tt-drawer-state-change` 或 `isTopLevelDrawerOpen` 为真且离开 `closedDrawer`）并再次复核当前目标仍一致后才计为成功。等待超时、抽屉处于 `resizing`、或终态仍关闭则失败；等待期间目标变化则按身份不符拒绝。不得在打开中途重复点击，也不得走会调用 `setTopLevelDrawerOpen(panel, false)` 的 `doNavbarIconClick` 关闭分支。不注入节点，不替换 `#send_textarea`，不另写 `extension_settings`。
 
 `open -b` 仍只表示启动已安装正式库。它不携带投影 `target`，不能当作本动作。插件清单只显示安装与启用字段，不加载脚本。
 

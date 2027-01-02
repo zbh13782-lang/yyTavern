@@ -12,7 +12,6 @@ const PAGE = `<!doctype html>
   <div id="rm_extensions_block" class="drawer-content closedDrawer"></div>
 </div>
 <button type="button" class="drawer-opener" data-target="sys-settings-button">API</button>
-<button type="button" class="drawer-opener" data-target="extensions-settings-button">Extensions</button>
 <script type="module">
 import { openCurrentExtensionsDrawer } from '/src/tauri/main/services/yy-live/native-reader.js';
 import { getTopLevelDrawerPanel, isTopLevelDrawerOpen, setTopLevelDrawerOpen } from '/src/scripts/drawers.js';
@@ -20,10 +19,9 @@ import { getTopLevelDrawerPanel, isTopLevelDrawerOpen, setTopLevelDrawerOpen } f
 const harness = { ready: false, clicks: 0, reads: 0, opened: 0 };
 document.addEventListener('click', (event) => {
     harness.clicks += 1;
-    const opener = event.target instanceof Element ? event.target.closest('.drawer-opener') : null;
-    if (!opener) return;
-    const drawer = document.getElementById(opener.getAttribute('data-target') ?? '');
-    const toggle = drawer?.querySelector('.drawer-toggle');
+    const toggle = event.target instanceof Element ? event.target.closest('.drawer-toggle') : null;
+    if (!toggle) return;
+    const drawer = toggle.closest('.drawer');
     const panel = getTopLevelDrawerPanel(toggle);
     if (!panel || isTopLevelDrawerOpen(panel) || drawer.classList.contains('resizing')) return;
     setTopLevelDrawerOpen(panel, true);
@@ -160,7 +158,7 @@ test('an open extensions drawer stays open', async () => {
         });
         const result = await outcome(page, characterTarget, characterState());
         assert.equal(result.ok, true);
-        assert.equal(result.harness.clicks, 1);
+        assert.equal(result.harness.clicks, 0);
         assert.equal(result.harness.opened, 0);
         assert.equal(await panelClass(page), 'drawer-content openDrawer');
     } finally {
@@ -209,7 +207,7 @@ test('a character target is rejected while a group is selected', async () => {
 test('a missing extensions opener fails and does not click another drawer', async () => {
     const { page } = await openPage();
     try {
-        await page.locator('.drawer-opener[data-target="extensions-settings-button"]').evaluate((node) => node.remove());
+        await page.locator('#extensions-settings-button > .drawer-toggle').evaluate((node) => node.remove());
         const result = await outcome(page, characterTarget, characterState());
         assert.equal(result.ok, false);
         assert.equal(result.message, '找不到扩展抽屉开关');

@@ -40,7 +40,7 @@
 2. 调用 `present(actionId)`；仅返回 `true` 继续，否则回 `unavailable` 且不点击。
 3. 第二次身份复核；不一致回 `identity`。
 4. 检查 `#rm_extensions_block`。已打开（`isTopLevelDrawerOpen` 为真、具备 `openDrawer`、不带 `closedDrawer`）直接幂等回 `accepted`，不点击。
-5. 关闭时检查 `.drawer-opener[data-target="extensions-settings-button"]` 与 `resizing`；缺失或调整中回 `unavailable`，只触发一次点击。
+5. 关闭时检查 `#extensions-settings-button > .drawer-toggle` 与 `resizing`；缺失或调整中回 `unavailable`，只触发一次点击。
 6. 等待可观察打开终态：监听 `#rm_extensions_block` 的 `tt-drawer-state-change` 与类变化，上限 2000 ms。终态后再次复核目标；等待期间目标变化回 `identity`，打开则 `accepted`，超时、终态仍关闭或点击失败回 `unavailable`。
 
 `send`：身份复核通过后依次检查已有生成或另一次发送在途（`unavailable`）、群目标（`unavailable`）、空字符串（`unavailable`）、trim 后以 `/` 开头（`command`），再在同一同步段创建 `createProvidedNormalSend` 并调用 `Generate('normal', { [NORMAL_SEND_INPUT]: provided, [GENERATION_OWNER]: owner })`。不读 `#file_form_input`，不清 `#send_textarea`。`sendMessageAsUser` 在 `saveChatConditional` 成功并写出 `MESSAGE_SENT` 之后、`addOneMessage`、`reloadCurrentChat` 与 `finalizeMessageContent` 之前，对传入的已捕获发送一次性调用 `noteProvidedSendAccepted`；其后的渲染或扩展抛错不会把已发送写成拒绝，也不会产生第二张回执。`accepted` 带本次 `generation`；`ChatChangedBeforeSendError` 与写入前身份变化回 `identity`；其他失败或未到通知边界回 `unavailable`。

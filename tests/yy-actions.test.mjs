@@ -114,7 +114,7 @@ function fakeDrawer({ open = false, resizing = false, onClick = () => {}, autoOp
     const drawer = { classList: { contains: name => name === 'resizing' && resizing } };
     const document = {
         querySelector(selector) {
-            return selector === '.drawer-opener[data-target="extensions-settings-button"]' ? opener : null;
+            return selector === '#extensions-settings-button > .drawer-toggle' ? opener : null;
         },
         getElementById(id) {
             if (id === 'rm_extensions_block') return panel;

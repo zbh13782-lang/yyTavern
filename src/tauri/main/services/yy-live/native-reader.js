@@ -241,7 +241,7 @@ export async function startYyNativeReader({
     return true;
 }
 
-const EXTENSIONS_OPENER = '.drawer-opener[data-target="extensions-settings-button"]';
+const EXTENSIONS_OPENER = '#extensions-settings-button > .drawer-toggle';
 
 function requestedTarget(value) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -307,13 +307,9 @@ export async function openCurrentExtensionsDrawer(target, {
     if (!open) {
         return;
     }
-    const opener = typeof document?.querySelector === 'function'
-        ? document.querySelector(EXTENSIONS_OPENER)
-        : null;
-    if (!opener || typeof opener.click !== 'function') {
-        throw chatFailure('找不到扩展抽屉开关', 'missing-opener');
+    if (await openExtensionsDrawerAndWait({ document }) !== 'open') {
+        throw chatFailure('扩展抽屉未打开', 'unavailable');
     }
-    opener.click();
 }
 
 
